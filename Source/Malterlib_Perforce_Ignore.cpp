@@ -5,6 +5,8 @@
 #include "Malterlib_Perforce_FileNames.h"
 
 #include <Mib/File/File>
+#include <Mib/Storage/Optional>
+#include <Mib/Stream/Streams/Vector>
 #include <Mib/String/Appender>
 
 #undef SetPort
@@ -19,7 +21,10 @@
 #ifdef DCompiler_MSVC
 #	pragma warning(pop)
 #endif
-#ifndef DPlatformFamily_Windows
+#ifdef DPlatformFamily_Windows
+#	include <Mib/Core/PlatformSpecific/WindowsRegistry>
+#	include <Mib/Core/PlatformSpecific/WindowsString>
+#else
 #	include <errno.h>
 #	include <fcntl.h>
 #	include <limits.h>
@@ -40,7 +45,6 @@ namespace NMib::NPerforce
 		TCMap<CStr, NStorage::TCUniquePointer<Ignore>> m_Matchers; // Per directory, under m_Lock
 		StrArray m_IgnoreFiles;                                    // In m_Charsets.m_FileSystem
 		CStr m_IgnoreName;                                         // The P4IGNORE value the matchers take for m_IgnoreFiles
-		CAnsiStr m_ConfigName;                                     // In m_Charsets.m_FileSystem
 		CPerforceCharsets m_Charsets;
 	};
 
@@ -214,13 +218,11 @@ namespace NMib::NPerforce
 #endif
 		}
 
-		// The file p4's SetLocal makes of _Local in the directory _Directory, as p4 joins P4CONFIG to the directories it looks in
-		// and the matcher a bare ignore file name: a rooted name is the file itself, and the leading . and .. of a relative one are
-		// taken from the directory by name, by fg_ParentDirectory as p4 climbs. Outside Windows the rest is joined unchanged and the
-		// file system resolves it. On Windows, as PathNT::SetLocal, the drive is the name's, none for a UNC name with backslashes,
-		// or else the directory's: a rooted name is on that drive, so with a UNC directory a name like //Server/Share/ignore is
-		// that share's file and one like \Config\ignore is on the current drive, where p4 runs, and the system resolves the rest by
-		// the names alone. A drive-relative name makes a path with a drive inside it, which names no file: empty.
+		// Join a config or ignore-file name as p4's SetLocal does. Leading `.` and `..` in a relative name are resolved
+		// against _Directory as p4 climbs. On Unix the filesystem resolves the remaining components. On Windows a
+		// rooted name without a drive uses the directory's drive or, under UNC, the current drive. A backslash UNC name
+		// supplies its own root. A forward-slash UNC name under a UNC directory is also used as given. A drive-relative
+		// name inserted into the directory path is invalid.
 		CStr fg_LocalFile(CStr const &_Directory, CStr const &_Local)
 		{
 #ifdef DPlatformFamily_Windows
@@ -565,9 +567,12 @@ namespace NMib::NPerforce
 	{
 #ifdef DPlatformFamily_Windows
 		constexpr ch8 const *gc_pHomeVariable = "USERPROFILE";
+		constexpr ch8 const *gc_pRegistryPathVariable = "P4TEST_REGISTRY_PATH_T4_TEST"; // Overrides the p4 registry key path for tests
 #else
 		constexpr ch8 const *gc_pHomeVariable = "HOME";
 #endif
+		// Malterlib always uses .p4config. Its ASCII name is identical in each filename encoding.
+		constexpr ch8 const *gc_pConfigName = ".p4config";
 
 		// A setting's name in a P4CONFIG or enviro file, its bytes as text (fg_BytesAsText), as p4 compares it: on Windows and macOS,
 		// where p4 folds case, regardless of the case of ASCII letters, the only ones p4's comparison folds (StrPtr::SCompare).
@@ -587,11 +592,11 @@ namespace NMib::NPerforce
 #endif
 		}
 
-		// A variable's name in the environment as p4 looks it up: regardless of case on Windows, whose environment ignores case.
+		// Match Windows environment names without regard to case, including non-ASCII letters.
 		CStr fg_EnvironmentName(CStr const &_Name)
 		{
 #ifdef DPlatformFamily_Windows
-			return _Name.f_UpperCase();
+			return NStr::NPlatform::fg_WindowsUpperCaseName(_Name);
 #else
 			return _Name;
 #endif
@@ -649,6 +654,168 @@ namespace NMib::NPerforce
 				return {};
 			return Charsets;
 		}
+
+		// Windows registry names are case-insensitive, including non-ASCII letters.
+		CStr fg_RegistryName(CStr const &_Name)
+		{
+#ifdef DPlatformFamily_Windows
+			return NStr::NPlatform::fg_WindowsUpperCaseName(_Name);
+#else
+			return _Name.f_UpperCase();
+#endif
+		}
+
+		// Decode little-endian UTF-16. Report unpaired surrogates as -1 and ignore a trailing odd byte.
+		TCVector<int32> fg_UTF16CodePoints(CByteVector const &_Data)
+		{
+			TCVector<int32> CodePoints;
+			umint nUnits = _Data.f_GetLen() / 2;
+			auto fUnit = [&](umint _iUnit) -> uint32
+				{
+					uint16 Unit = 0;
+					NMemory::fg_MemCopy(&Unit, _Data.f_GetArray() + _iUnit * 2, sizeof(Unit));
+					return fg_ByteSwapLE(Unit);
+				}
+			;
+			for (umint iUnit = 0; iUnit < nUnits; ++iUnit)
+			{
+				uint32 Unit = fUnit(iUnit);
+				if (Unit >= 0xD800 && Unit < 0xDC00 && iUnit + 1 < nUnits && fUnit(iUnit + 1) >= 0xDC00 && fUnit(iUnit + 1) < 0xE000)
+				{
+					ch16 const Pair[] = {ch16(Unit), ch16(fUnit(iUnit + 1))};
+					CodePoints.f_Insert(int32(*NStr::CStrIteratorUTF16(Pair, 2)));
+					++iUnit;
+				}
+				else if (Unit >= 0xD800 && Unit < 0xE000)
+					CodePoints.f_Insert(-1);
+				else
+					CodePoints.f_Insert(int32(Unit));
+			}
+			return CodePoints;
+		}
+
+		// Decode through the first NUL. Return false for unpaired surrogates, which p4 rejects in Unicode mode. Use '?'
+		// for them in the text used by the code-page fallback.
+		bool fg_RegistryText(CByteVector const &_Data, CStr &o_Text)
+		{
+			bool bValid = true;
+			CStr::CAppender Appender(o_Text);
+			for (int32 CodePoint : fg_UTF16CodePoints(_Data))
+			{
+				if (CodePoint == 0)
+					break;
+
+				if (CodePoint < 0)
+				{
+					bValid = false;
+					Appender.f_AddChar('?');
+				}
+				else
+					Appender.f_AddUnicodeChar(ch32(CodePoint));
+			}
+			return bValid;
+		}
+
+		// Match the Windows ANSI APIs' best-fit conversion. It can turn a character into a separator before p4 parses
+		// the bytes.
+		CPerforceIgnore::CSettingValue fg_CodePageValue(CStr const &_Text)
+		{
+			return CPerforceIgnore::CSettingValue::fs_FromBytes(fg_EncodePerforceString(_Text, EPerforceEncoding_CodePage));
+		}
+
+		// With UTF-8 filenames, p4 tries to decode the value as UTF-16. Otherwise, or if decoding fails, match
+		// RegQueryValueExA: convert string values to the code page and preserve other types' bytes. Stop at the first
+		// NUL.
+		CPerforceIgnore::CSettingValue fg_RegistrySettingValue(CPerforceIgnore::CRegistryValue const &_Value, EPerforceEncoding _Encoding)
+		{
+			CStr Text;
+			bool bValid = fg_RegistryText(_Value.m_Data, Text);
+			if (_Encoding == EPerforceEncoding_UTF8 && bValid)
+				return Text;
+
+			if (_Value.f_IsString())
+				return fg_CodePageValue(Text);
+
+			auto pData = (ch8 const *)_Value.m_Data.f_GetArray();
+			return CPerforceIgnore::CSettingValue::fs_FromBytes(CAnsiStr(pData, NStr::fg_StrLen(pData, _Value.m_Data.f_GetLen())));
+		}
+	}
+
+	auto CPerforceIgnore::CRegistryValue::fs_FromText(CStr const &_Text) -> CRegistryValue
+	{
+		CWStr Units = _Text;
+		NStream::TCBinaryStreamMemory<> Stream;
+		NStream::fg_FeedEndianArrayToStream(Stream, Units.f_GetStr(), Units.f_GetLen() + 1, EEndian_Little);
+
+		CRegistryValue Value;
+		Value.m_Data = Stream.f_MoveVector();
+		return Value;
+	}
+
+	// p4 reads all three string types without expanding variables or splitting multiple strings.
+	bool CPerforceIgnore::CRegistryValue::f_IsString() const
+	{
+		return m_Type == 1 || m_Type == 2 || m_Type == 7;
+	}
+
+	// Include the type. Escape NUL and backslash in valid UTF-16 strings and display other data in hexadecimal.
+	CStr CPerforceIgnore::CRegistryValue::f_GetDescription() const
+	{
+		auto CodePoints = fg_UTF16CodePoints(m_Data);
+		bool bText = f_IsString() && m_Data.f_GetLen() % 2 == 0 && CodePoints.f_Contains(-1) < 0;
+
+		CStr Description;
+		{
+			CStr::CAppender Appender(Description);
+			Appender += CStr("type {} "_f << m_Type);
+			if (bText)
+			{
+				for (int32 CodePoint : CodePoints)
+				{
+					if (CodePoint == 0)
+						Appender += "\\0";
+					else if (CodePoint == '\\')
+						Appender += "\\\\";
+					else
+						Appender.f_AddUnicodeChar(ch32(CodePoint));
+				}
+			}
+			else
+				Appender += CStr("{}"_f << CStrFormatBinaryWrapper(m_Data.f_GetArray(), m_Data.f_GetLen()));
+		}
+		return Description;
+	}
+
+	// Display values by registry key. Distinct values can have the same display text.
+	CStr CPerforceIgnore::CRegistrySettings::f_GetDescription(CStr const &_Name) const
+	{
+		auto fDescription = [&](TCMap<CStr, CRegistryValue> const &_Values) -> CStr
+			{
+				auto *pValue = _Values.f_FindEqual(fg_RegistryName(_Name));
+				return pValue ? pValue->f_GetDescription() : CStr("unset");
+			}
+		;
+		return "HKEY_CURRENT_USER: {}, HKEY_LOCAL_MACHINE: {}"_f << fDescription(m_User) << fDescription(m_Machine);
+	}
+
+	// Compare each key's type and raw bytes to detect changes that the display text can hide.
+	CStr CPerforceIgnore::CRegistrySettings::f_GetState(CStr const &_Name) const
+	{
+		auto fState = [&](TCMap<CStr, CRegistryValue> const &_Values) -> CStr
+			{
+				auto *pValue = _Values.f_FindEqual(fg_RegistryName(_Name));
+				if (!pValue)
+					return "unset";
+
+				CStr State;
+				{
+					CStr::CAppender Appender(State);
+					Appender += CStr("type {} data {}"_f << pValue->m_Type << CStrFormatBinaryWrapper(pValue->m_Data.f_GetArray(), pValue->m_Data.f_GetLen()));
+				}
+				return State;
+			}
+		;
+		return "HKEY_CURRENT_USER: {}, HKEY_LOCAL_MACHINE: {}"_f << fState(m_User) << fState(m_Machine);
 	}
 
 	// A location that doesn't exist excludes the path it has, below its nearest existing ancestor.
@@ -758,15 +925,11 @@ namespace NMib::NPerforce
 		return Names.f_IsEmpty() ? CStr() : Names[0];
 	}
 
-	// The P4CONFIG file in the directory p4 opens, whether it exists or not, or empty without P4CONFIG or when p4 makes a path of
-	// it that names no file: of the names p4 tries, the first that exists, else the first.
+	// Return the first path p4 tries that exists, or the first candidate if none does.
 	CStr CPerforceIgnore::CSettings::f_GetConfigFile(CStr const &_Directory) const
 	{
-		if (m_ConfigName.f_IsEmpty())
-			return {};
-
 		EPerforceEncoding Encoding = fg_SettingsCharsets(*this).m_FileSystem;
-		TCVector<CStr> Names = fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(_Directory, Encoding), fg_ValueBytes(m_ConfigName, Encoding)), Encoding);
+		TCVector<CStr> Names = fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(_Directory, Encoding), gc_pConfigName), Encoding);
 		for (auto &Name : Names)
 		{
 			if (fg_GetPathType(Name) != EPathType_Missing)
@@ -775,35 +938,34 @@ namespace NMib::NPerforce
 		return Names.f_IsEmpty() ? CStr() : Names[0];
 	}
 
-	// The P4CONFIG file of p4 run in the directory, when it opens one, and the files that decide the settings, whether they exist
-	// or not: the enviro file and every name p4 tries for P4CONFIG in the directory and each one above it, where its charset
-	// settings can be, each resolved as the open resolves it, with the directories whose entries decide that
-	// (fg_AddRuleFileDependencies). The paths are the system's as p4 opens them, so outside Windows a symbolic link followed by
-	// .. leads from the link's target.
+	// Return the local .p4config if regular, and track enviro and .p4config candidates even if absent. Include the
+	// filename encoding used before charset translation. Track the paths directly so creating an unrelated file beside
+	// .p4config does not invalidate the settings.
 	auto CPerforceIgnore::CSettings::f_GetSettingsFiles(CStr const &_Directory) const -> CSettingsFiles
 	{
 		CSettingsFiles Files;
 		if (m_EnviroFile)
 			fg_AddRuleFileDependencies(m_EnviroFile, Files.m_Dependencies);
 
-		if (m_ConfigName.f_IsEmpty())
-			return Files;
-
 		if (CStr ConfigFile = f_GetConfigFile(_Directory); ConfigFile && fg_GetPathType(ConfigFile) == EPathType_File)
 			Files.m_ConfigFile = ConfigFile;
 
-		EPerforceEncoding Encoding = fg_SettingsCharsets(*this).m_FileSystem;
-		CAnsiStr ConfigName = fg_ValueBytes(m_ConfigName, Encoding);
-		for (CStr Directory = _Directory; Directory;)
-		{
-			for (auto &Name : fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(Directory, Encoding), ConfigName), Encoding))
-				fg_AddRuleFileDependencies(Name, Files.m_Dependencies);
+		auto fAddConfigFiles = [&](EPerforceEncoding _Encoding)
+			{
+				for (CStr Directory = _Directory; Directory;)
+				{
+					for (auto &Name : fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(Directory, _Encoding), gc_pConfigName), _Encoding))
+						Files.m_Dependencies[Name];
 
-			CStr Parent = fg_ParentDirectory(Directory);
-			if (Parent == Directory)
-				break;
-			Directory = Parent;
-		}
+					CStr Parent = fg_ParentDirectory(Directory);
+					if (Parent == Directory)
+						break;
+					Directory = Parent;
+				}
+			}
+		;
+		fAddConfigFiles(fg_SettingsCharsets(*this).m_FileSystem);
+		fAddConfigFiles(CPerforceCharsets().m_FileSystem);
 
 		return Files;
 	}
@@ -875,11 +1037,44 @@ namespace NMib::NPerforce
 		}
 	}
 
-	// The variables of the environment fs_GetSettings reads by name. It also reads the charset p4 learned for the port the settings
-	// give, P4_<port>_CHARSET (CSettings::m_LearnedCharsetVariable), whose name fs_IsLearnedCharsetVariable tells.
+	// Includes the home variable as the last entry. The learned charset key, P4_<port>_CHARSET, depends on the resolved
+	// port.
 	TCVector<CStr> CPerforceIgnore::fs_GetEnvironmentVariables()
 	{
-		return {"P4CONFIG", "P4IGNORE", "P4ENVIRO", "P4CHARSET", "P4COMMANDCHARSET", "P4PORT", gc_pHomeVariable};
+		TCVector<CStr> Variables = fs_GetRegistryVariables();
+#ifdef DPlatformFamily_Windows
+		Variables.f_Insert(gc_pRegistryPathVariable);
+#endif
+		Variables.f_Insert(gc_pHomeVariable);
+		return Variables;
+	}
+
+	// Learned charset keys are discovered separately.
+	TCVector<CStr> CPerforceIgnore::fs_GetRegistryVariables()
+	{
+		return {"P4IGNORE", "P4ENVIRO", "P4CHARSET", "P4COMMANDCHARSET", "P4PORT"};
+	}
+
+	TCMap<CStr, CStr> CPerforceIgnore::fs_GetProcessEnvironment()
+	{
+		return TCMap<CStr, CStr>(fg_GetSys()->f_Environment());
+	}
+
+	// Accept only regular settings files. The API would block opening a FIFO without a writer. Interpret the supplied
+	// path in p4's filename encoding.
+	int CPerforceIgnore::fs_FilterSettingsFile(char const *_pPath, int _Charset)
+	{
+#ifdef DPlatformFamily_Windows
+		// Test the first existing spelling, even if it is not a regular file.
+		for (auto &Name : fg_FileNames(CAnsiStr(_pPath), fg_FileNameEncoding(_Charset)))
+		{
+			if (EPathType Type = fg_GetPathType(Name); Type != EPathType_Missing)
+				return Type == EPathType_File;
+		}
+		return 0;
+#else
+		return fg_GetPathType(CStr(_pPath)) == EPathType_File;
+#endif
 	}
 
 	// Whether a variable of the environment is the charset p4 learned for some port, P4_<port>_CHARSET, named as p4 looks it up.
@@ -889,20 +1084,66 @@ namespace NMib::NPerforce
 		return Name.f_GetLen() > 11 && Name.f_StartsWith("P4_") && Name.f_EndsWith("_CHARSET");
 	}
 
-	// The settings p4 run in the directory uses, read from _Environment in place of the process's environment, the P4CONFIG files
-	// and the enviro file, without the Windows registry. As in p4, a P4CONFIG file outranks the environment, which outranks the
-	// enviro file, a variable set empty is unset and hides what ranks below it, and $home is the environment's home directory.
-	// The names of the files are taken regardless of case on Windows and macOS, and those of the environment on Windows. P4ENVIRO
-	// is the environment's, and P4CONFIG is not read from a P4CONFIG file. Without P4IGNORE the ignore files are p4's default:
-	// .p4ignore and p4ignore.txt above a path and in the home directory.
+	// Match p4's registry access: use software\perforce\environment unless the test override names another key. An
+	// empty override names the hive root. On x64 use the 32-bit view. Open with write access as p4 does, which can
+	// exclude HKEY_LOCAL_MACHINE for an unprivileged process.
+	auto CPerforceIgnore::fs_ReadRegistry(TCMap<CStr, CStr> const &_Environment) -> CRegistrySettings
+	{
+		CRegistrySettings Registry;
+#ifdef DPlatformFamily_Windows
+		using CWin32Registry = NMib::NPlatform::CWin32_Registry;
+
+		CStr KeyPath = "software\\perforce\\environment";
+		for (auto iVariable = _Environment.f_GetIterator(); iVariable; ++iVariable)
+		{
+			if (fg_EnvironmentName(iVariable.f_GetKey()) == gc_pRegistryPathVariable)
+			{
+				KeyPath = *iVariable;
+				break;
+			}
+		}
+
+		TCSet<CStr> Variables;
+		for (auto &Variable : fs_GetRegistryVariables())
+			Variables[Variable];
+
+		auto fReadKey = [&](CWin32Registry::ERegRoot _Root, TCMap<CStr, CRegistryValue> &o_Values)
+			{
+				CWin32Registry Key(_Root, KeyPath, CWin32Registry::EAccess::mc_ReadWrite);
+				TCVector<CStr> Names;
+				Key.f_EnumValues("", Names);
+				for (auto &RegistryName : Names)
+				{
+					CStr Name = fg_RegistryName(RegistryName);
+					if (!Variables.f_FindEqual(Name) && !fs_IsLearnedCharsetVariable(Name))
+						continue;
+
+					CWin32Registry::CRawValue Value;
+					if (Key.f_ReadRaw("", RegistryName, Value))
+						o_Values[Name] = CRegistryValue{.m_Data = fg_Move(Value.m_Data), .m_Type = Value.m_Type};
+				}
+			}
+		;
+#	ifdef DArchitecture_x64
+		fReadKey(CWin32Registry::ERegRoot_Win32_CurrentUser, Registry.m_User);
+		fReadKey(CWin32Registry::ERegRoot_Win32_LocalMachine, Registry.m_Machine);
+#	else
+		fReadKey(CWin32Registry::ERegRoot_CurrentUser, Registry.m_User);
+		fReadKey(CWin32Registry::ERegRoot_LocalMachine, Registry.m_Machine);
+#	endif
+#endif
+		return Registry;
+	}
+
+	// Read settings in precedence order from the nearest .p4config files, _Environment, the enviro file, and the user
+	// and machine registry keys. An empty setting masks lower sources and counts as unset, except that empty registry
+	// text counts as set. P4ENVIRO comes from the environment or registry. $home and the default ignore names follow
+	// p4. P4CONFIG cannot override the .p4config filename.
 	//
-	// The values are read as p4 has them, in its file names' encoding (fg_PerforceCharsets): a settings file's bytes as they are,
-	// and the environment's values encoded in it, as p4 reads its environment, and they are decoded to UTF-8 from it, only to
-	// make Malterlib's paths of them. As in p4, which selects the charsets before its translation changes that encoding, the
-	// charset settings (P4CHARSET, P4COMMANDCHARSET, P4PORT and P4_<port>_CHARSET) are read untranslated, with the P4CONFIG
-	// files found by P4CONFIG in that encoding (clientPrepareEnv's own Enviro, Client::GetCharset), and the others with the
-	// translation's (Client::SetTrans' Enviro::SetCharSet and Config).
-	auto CPerforceIgnore::fs_GetSettings(CStr const &_Directory, TCMap<CStr, CStr> const &_Environment) -> CSettings
+	// Look up filenames without regard to case on Windows and macOS, and environment and registry names without regard
+	// to case on Windows. Find the enviro file and charset settings before p4 applies translation. Read other values in
+	// the selected filename encoding and decode paths to UTF-8.
+	auto CPerforceIgnore::fs_GetSettings(CStr const &_Directory, TCMap<CStr, CStr> const &_Environment, CRegistrySettings const &_Registry) -> CSettings
 	{
 		CSettings Settings;
 
@@ -920,13 +1161,64 @@ namespace NMib::NPerforce
 		if (Home.f_EndsWith("/") || Home.f_EndsWith("\\"))
 			Home = Home.f_Left(Home.f_GetLen() - 1);
 
-		// The enviro file's default is the home directory's .p4enviro, which p4 has on Windows only when P4ENVIRO names it. p4
-		// reads P4ENVIRO before any translation, so the file is the one its untranslated spelling names, on Windows the code
-		// page's (Enviro::GetEnv's GetEnvironmentVariableA), which the later translated reads open as well.
+		// Expand $home in the same encoding as the setting.
+		auto fReplaceHome = [&](CSettingValue const &_Value, EPerforceEncoding _Encoding) -> CSettingValue
+			{
+				if (_Value.m_bBytes)
+					return CSettingValue::fs_FromBytes(_Value.m_Bytes.f_Replace("$home", fg_EncodePerforceString(Home, _Encoding)));
+
+				return _Value.m_Text.f_Replace("$home", Home);
+			}
+		;
+
+		// A zero-byte user value masks the machine value and counts as unset. An empty string has a NUL and counts as
+		// set.
+		auto fRegistry = [&](EPerforceEncoding _Encoding, CStr const &_Name) -> NStorage::TCOptional<CSettingValue>
+			{
+				CStr Name = fg_RegistryName(_Name);
+				for (auto *pValues : {&_Registry.m_User, &_Registry.m_Machine})
+				{
+					auto *pValue = pValues->f_FindEqual(Name);
+					if (!pValue)
+						continue;
+
+					if (pValue->m_Data.f_IsEmpty())
+						return {};
+
+					return fReplaceHome(fg_RegistrySettingValue(*pValue, _Encoding), _Encoding);
+				}
+
+				return {};
+			}
+		;
+
+		// Resolve P4ENVIRO before translation, using the Windows code page there. The translated settings use that same
+		// file. The default is $home/.p4enviro outside Windows. Windows requires P4ENVIRO.
 		CPerforceCharsets Untranslated;
 		EPerforceEncoding UntranslatedEncoding = Untranslated.m_FileSystem;
-		if (auto *pEnviroFile = Environment.f_FindEqual("P4ENVIRO"); pEnviroFile && *pEnviroFile)
-			Settings.m_EnviroFile = fg_OpenedPath(pEnviroFile->f_Replace("$home", Home), _Directory);
+		NStorage::TCOptional<CSettingValue> EnviroFile;
+		if (auto *pEnviroFile = Environment.f_FindEqual("P4ENVIRO"))
+		{
+			if (*pEnviroFile)
+			{
+				// Best-fit conversion can introduce p4 path syntax before parsing.
+				if (UntranslatedEncoding == EPerforceEncoding_CodePage)
+					EnviroFile = fReplaceHome(fg_CodePageValue(*pEnviroFile), UntranslatedEncoding);
+				else
+					EnviroFile = CSettingValue(pEnviroFile->f_Replace("$home", Home));
+			}
+		}
+		else
+			EnviroFile = fRegistry(UntranslatedEncoding, "P4ENVIRO");
+
+		if (EnviroFile)
+		{
+			if (!EnviroFile->f_IsEmpty())
+			{
+				CStr Path = EnviroFile->m_bBytes ? fg_DecodePerforceString(EnviroFile->m_Bytes, UntranslatedEncoding) : EnviroFile->m_Text;
+				Settings.m_EnviroFile = fg_OpenedPath(Path, _Directory);
+			}
+		}
 #ifndef DPlatformFamily_Windows
 		else if (pHome && *pHome)
 			Settings.m_EnviroFile = fg_OpenedPath(*pHome + "/.p4enviro", _Directory);
@@ -938,48 +1230,51 @@ namespace NMib::NPerforce
 		if (Settings.m_EnviroFile)
 			fg_ReadSettingsFile(Settings.m_EnviroFile, {}, EnviroSettings);
 
-		// A value: a settings file's bytes, or the environment's text, with $home the home directory's as p4 has it in the
-		// encoding, as p4's Enviro::GetItem replaces it.
-		// A name is the bytes as text (fg_BytesAsText) in the settings files and text in the environment, the same for ASCII names.
-		auto fGetNamed = [&](EPerforceEncoding _Encoding, TCMap<CStr, CAnsiStr> const *_pConfigSettings, CStr const &_FileName, CStr const &_EnvironmentName) -> CSettingValue
+		// Setting files supply raw bytes. The environment and registry supply text. Their names agree for ASCII keys.
+		auto fGetNamed = [&]
+			(EPerforceEncoding _Encoding, TCMap<CStr, CAnsiStr> const *_pConfigSettings, CStr const &_FileName, CStr const &_EnvironmentName) -> NStorage::TCOptional<CSettingValue>
 			{
 				CStr SettingName = fg_SettingName(_FileName);
 				CAnsiStr const *pBytes = _pConfigSettings ? _pConfigSettings->f_FindEqual(SettingName) : nullptr;
 				if (!pBytes)
 				{
 					if (auto *pText = Environment.f_FindEqual(fg_EnvironmentName(_EnvironmentName)))
-						return pText->f_Replace("$home", Home);
+					{
+						if (pText->f_IsEmpty())
+							return {};
+
+						return fReplaceHome(_Encoding == EPerforceEncoding_CodePage ? fg_CodePageValue(*pText) : CSettingValue(*pText), _Encoding);
+					}
 					pBytes = EnviroSettings.f_FindEqual(SettingName);
 				}
 				if (!pBytes)
+					return fRegistry(_Encoding, _EnvironmentName);
+
+				if (pBytes->f_IsEmpty())
 					return {};
 
-				return CSettingValue::fs_FromBytes(pBytes->f_Replace("$home", fg_EncodePerforceString(Home, _Encoding)));
+				return fReplaceHome(CSettingValue::fs_FromBytes(*pBytes), _Encoding);
 			}
 		;
-		auto fGet = [&](EPerforceEncoding _Encoding, TCMap<CStr, CAnsiStr> const *_pConfigSettings, CStr const &_Name) -> CSettingValue
+		auto fGet = [&](EPerforceEncoding _Encoding, TCMap<CStr, CAnsiStr> const *_pConfigSettings, CStr const &_Name) -> NStorage::TCOptional<CSettingValue>
 			{
 				return fGetNamed(_Encoding, _pConfigSettings, _Name, _Name);
 			}
 		;
 		auto fGetBytes = [&](EPerforceEncoding _Encoding, TCMap<CStr, CAnsiStr> const *_pConfigSettings, CStr const &_Name) -> CAnsiStr
 			{
-				return fg_ValueBytes(fGet(_Encoding, _pConfigSettings, _Name), _Encoding);
+				auto Value = fGet(_Encoding, _pConfigSettings, _Name);
+				return Value ? fg_ValueBytes(*Value, _Encoding) : CAnsiStr();
 			}
 		;
-
-		// The P4CONFIG files of the directory and those above it, the nearest first, up to where p4 stops climbing: on Windows a
-		// UNC share's root too. P4CONFIG names them in the encoding, and each is the first of the names p4 tries that exists.
+		// Read nearest first, stopping at the filesystem root or Windows UNC share root. For each directory, use the
+		// first filename candidate that exists in this encoding.
 		auto fConfigSettings = [&](EPerforceEncoding _Encoding) -> TCMap<CStr, CAnsiStr>
 			{
 				TCMap<CStr, CAnsiStr> ConfigSettings;
-				CAnsiStr ConfigName = fGetBytes(_Encoding, nullptr, "P4CONFIG");
-				if (!ConfigName)
-					return ConfigSettings;
-
 				for (CStr Directory = _Directory; Directory;)
 				{
-					CAnsiStr ConfigFile = fg_LocalFileBytes(fg_EncodePerforceString(Directory, _Encoding), ConfigName);
+					CAnsiStr ConfigFile = fg_LocalFileBytes(fg_EncodePerforceString(Directory, _Encoding), gc_pConfigName);
 					for (auto &Name : fg_FileNames(ConfigFile, _Encoding))
 					{
 						if (fg_GetPathType(Name) == EPathType_Missing)
@@ -1000,19 +1295,15 @@ namespace NMib::NPerforce
 
 		// The charset settings are names, which compare as the bytes they are.
 		TCMap<CStr, CAnsiStr> UntranslatedConfigSettings = fConfigSettings(UntranslatedEncoding);
-		auto fCharsetSetting = [&](CStr const &_Name)
-			{
-				return fg_BytesAsText(fGetBytes(UntranslatedEncoding, &UntranslatedConfigSettings, _Name));
-			}
-		;
-		Settings.m_Charset = fCharsetSetting("P4CHARSET");
-		Settings.m_CommandCharset = fCharsetSetting("P4COMMANDCHARSET");
-		if (!Settings.m_Charset)
+		auto Charset = fGet(UntranslatedEncoding, &UntranslatedConfigSettings, "P4CHARSET");
+		if (Charset)
+			Settings.m_Charset = fg_BytesAsText(fg_ValueBytes(*Charset, UntranslatedEncoding));
+		Settings.m_CommandCharset = fg_BytesAsText(fGetBytes(UntranslatedEncoding, &UntranslatedConfigSettings, "P4COMMANDCHARSET"));
+		if (!Charset)
 		{
 			// The variable's name is P4PORT's bytes, which the environment has as p4 reads it untranslated.
-			CAnsiStr Port = fGetBytes(UntranslatedEncoding, &UntranslatedConfigSettings, "P4PORT");
-			if (!Port)
-				Port = "perforce:1666";
+			auto PortValue = fGet(UntranslatedEncoding, &UntranslatedConfigSettings, "P4PORT");
+			CAnsiStr Port = PortValue ? fg_ValueBytes(*PortValue, UntranslatedEncoding) : CAnsiStr("perforce:1666");
 			CAnsiStr NameBytes;
 			{
 				CAnsiStr::CAppender Appender(NameBytes);
@@ -1021,19 +1312,15 @@ namespace NMib::NPerforce
 				Appender += "_CHARSET";
 			}
 			Settings.m_LearnedCharsetVariable = fg_DecodePerforceString(NameBytes, UntranslatedEncoding);
-			Settings.m_LearnedCharset = fg_BytesAsText
-				(
-					fg_ValueBytes(fGetNamed(UntranslatedEncoding, &UntranslatedConfigSettings, fg_BytesAsText(NameBytes), Settings.m_LearnedCharsetVariable), UntranslatedEncoding)
-				)
-			;
+			if (auto LearnedCharset = fGetNamed(UntranslatedEncoding, &UntranslatedConfigSettings, fg_BytesAsText(NameBytes), Settings.m_LearnedCharsetVariable))
+				Settings.m_LearnedCharset = fg_BytesAsText(fg_ValueBytes(*LearnedCharset, UntranslatedEncoding));
 		}
 
 		EPerforceEncoding Encoding = fg_SettingsCharsets(Settings).m_FileSystem;
 		TCMap<CStr, CAnsiStr> ConfigSettings = Encoding == UntranslatedEncoding ? UntranslatedConfigSettings : fConfigSettings(Encoding);
 
-		Settings.m_ConfigName = fGet(Encoding, nullptr, "P4CONFIG");
-		if (CSettingValue IgnoreNames = fGet(Encoding, &ConfigSettings, "P4IGNORE"); !IgnoreNames.f_IsEmpty())
-			Settings.m_IgnoreNames = fg_ResolveIgnoreNames(IgnoreNames, _Directory, Encoding);
+		if (auto IgnoreNames = fGet(Encoding, &ConfigSettings, "P4IGNORE"))
+			Settings.m_IgnoreNames = fg_ResolveIgnoreNames(*IgnoreNames, _Directory, Encoding);
 		else if (pHome)
 			Settings.m_IgnoreNames = fs_ResolveIgnoreNames(".p4ignore;p4ignore.txt;{}/.p4ignore;{}/p4ignore.txt"_f << Home << Home, _Directory);
 		else
@@ -1071,7 +1358,6 @@ namespace NMib::NPerforce
 		}
 		if (Internal.m_IgnoreName.f_IsEmpty())
 			Internal.m_IgnoreName = "\n";
-		Internal.m_ConfigName = fg_ValueBytes(_Settings.m_ConfigName, Internal.m_Charsets.m_FileSystem);
 	}
 
 	CPerforceIgnore::~CPerforceIgnore() = default;
@@ -1084,7 +1370,7 @@ namespace NMib::NPerforce
 		CAnsiStr Path = fg_EncodePerforceString(fg_PerforcePath(_Path), Internal.m_Charsets.m_FileSystem);
 		StrRef PathRef(Path.f_GetStr());
 		StrRef IgnoreName(Internal.m_IgnoreName.f_GetStr());
-		char const *pConfigName = Internal.m_ConfigName.f_IsEmpty() ? nullptr : Internal.m_ConfigName.f_GetStr();
+		char const *pConfigName = gc_pConfigName;
 
 		DMibLock(Internal.m_Lock);
 #ifdef DPlatformFamily_Windows
@@ -1172,10 +1458,8 @@ namespace NMib::NPerforce
 	// listing decides, as a directory can be listed without the rights of reading it as a file.
 	void CPerforceRootFiles::CInternal::f_Walk(TCVector<CStr> *o_pFiles, TCVector<CStr> *o_pExcluded, TCSet<CStr> *o_pRuleFiles)
 	{
-		// The ignore files of bare names, looked for in every directory above a path, the P4CONFIG files of p4 run in the root and
-		// the enviro file, whether they exist or not. A P4CONFIG with a path is looked for from each directory too, unless it is
-		// absolute. A path that names no file is left out.
-		// A file p4 opens by bytes is any of the names p4 tries, so each is tracked.
+		// Track bare ignore names in each ancestor, plus the enviro and .p4config candidates, even when absent. Include
+		// every spelling p4 may open for an encoded path.
 		EPerforceEncoding Encoding = fg_SettingsCharsets(m_Settings).m_FileSystem;
 		auto fAddRuleFile = [&](CAnsiStr const &_Bytes)
 			{
