@@ -197,6 +197,37 @@ namespace NMib::NPerforce
 			bool m_bInheritParentView = true;
 		};
 
+		// Workspace newline conversion before p4 diff compares the files.
+		enum class EComparedLineEnds
+		{
+			mc_None     // Raw bytes. LF ends a line, including the LF in CRLF
+			, mc_CR     // LineEnd mac converts every CR to LF, so CRLF counts as two line endings
+			, mc_CRLF   // LineEnd win or Windows local converts CRLF to LF and leaves lone CR unchanged
+			, mc_LFCRLF // LineEnd share converts both CRLF and lone CR to LF
+		};
+
+		// The first line and count on each side, in unified diff coordinates. A zero count describes an insertion
+		// point.
+		struct CDiffRange
+		{
+			umint m_iOldFirst = 0;
+			umint m_nOld = 0;
+			umint m_iNewFirst = 0;
+			umint m_nNew = 0;
+		};
+
+		struct CFileDiff
+		{
+			CStr m_File;                                                       // Workspace file for p4 diff, or the second depot file and revision for p4 diff2
+			CStr m_Status;                                                     // p4 diff2 status: identical, content, types, left only or right only
+			CStr m_Type1;                                                      // First revision's file type in p4 diff2, empty if absent
+			CStr m_Type2;                                                      // Second revision's file type in p4 diff2, empty if absent
+			TCVector<CDiffRange> m_Ranges;
+			EComparedLineEnds m_ComparedLineEnds = EComparedLineEnds::mc_None; // Workspace newline conversion applied by p4 diff
+			bool m_bConverted = false;                                         // True when p4 diff compares the workspace file after converting it to UTF-8
+			bool m_bBinary = false;                                            // Binary comparisons have no hunk ranges
+		};
+
 		struct CFileStats
 		{
 			CFileStats();
@@ -329,6 +360,8 @@ namespace NMib::NPerforce
 		bool f_GetWorkspacePath(CStr const &_DepotPath, CStr &_WorkspacePath);
 		bool f_GetTextFileContents(CStr const &_Path, CStr &_Contents);
 		bool f_GetFileContents(CStr const &_Path, bool _bExpandKeywords, CByteVector &o_Contents);
+		bool f_DiffOpenedFiles(TCVector<CStr> const &_Files, TCVector<CFileDiff> &o_Diffs);
+		bool f_DiffRevisions(CStr const &_File1, CStr const &_File2, CFileDiff &o_Diff, bool _bAnyTypes = false);
 		bool f_GetStreams(TCVector<CStr> &_Streams);
 		bool f_GetStreamDepots(TCVector<CStr> &_Depots);
 
@@ -581,7 +614,9 @@ namespace NMib::NPerforce
 		void fp_SetIdentity();
 
 		void fp_ReadMergeResult(TCVector<CIntegrationResult> &o_Integrated, TCVector<CStr> &o_MustSync, bool _bInverted, TCVector<CMergeError> &o_Errors);
+		bool fp_GetNonTaggedClient();
 		bool fp_CreatePatchNonTagged(CStr const &_Branch, bool _bFullContext, CStr &o_Patch);
+		bool fp_DiffRevisionsNonTagged(CStr const &_File1, CStr const &_File2, CFileDiff &o_Diff, bool _bAnyTypes);
 		bool fp_FileStats(TCVector<CStr> const &_Options, CStr const &_File, CFileStats &_Stats);
 
 		bool fp_MutateChangelist(uint32 _ChangeList, CStr const &_Operation, bool _bForce, TCFunction<bool (CStr &o_NewDesc, CStr const &_Key, CStr const &_Data)> &&_fMutator);
@@ -598,6 +633,7 @@ namespace NMib::NPerforce
 		int mp_ContentCharset = 0;    // Configured file contents charset across login retries, or NOCONV
 		TCUniquePointer<CPerforceClient> mp_pNonTaggedClient;
 
+		CStr mp_LoginDirectory; // Login directory used to recreate the session's settings
 		CStr mp_ActiveHost;
 		CStr mp_ActiveClient;
 		CStr mp_ActiveUser;
@@ -669,6 +705,8 @@ namespace NMib::NPerforce
 		CStr f_GetWorkspacePath(CStr const &_DepotPath);
 		CStr f_GetTextFileContents(CStr const &_Path);
 		CByteVector f_GetFileContents(CStr const &_Path, bool _bExpandKeywords = true);
+		TCVector<CPerforceClient::CFileDiff> f_DiffOpenedFiles(TCVector<CStr> const &_Files);
+		CPerforceClient::CFileDiff f_DiffRevisions(CStr const &_File1, CStr const &_File2, bool _bAnyTypes = false);
 		TCVector<CStr> f_GetStreams();
 		TCVector<CStr> f_GetStreamDepots();
 

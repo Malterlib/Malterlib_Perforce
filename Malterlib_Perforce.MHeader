@@ -20,6 +20,10 @@ Import "../../External/p4source/p4.MHeader"
 		MalterlibNoShortcuts false
 		AddIncludePaths_p4api true
 	}
+	Compile
+	{
+		SearchPath += "../../External/p4source/diff"->MakeAbsolute() // Use the Perforce API's diff for opened files
+	}
 	%Group "Perforce"
 	{
 		%Group "Include"

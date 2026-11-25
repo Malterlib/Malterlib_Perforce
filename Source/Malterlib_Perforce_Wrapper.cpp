@@ -18,6 +18,7 @@
 #include "clientapi.h"
 #include "i18napi.h"
 #include "charcvt.h"
+#include "diff.h"
 #include "enviro.h"
 #include "hostenv.h"
 #include "errornum.h"
@@ -68,15 +69,16 @@ namespace NMib::NPerforce
 
 		CStr m_OutputText;
 		CStr m_OutputTextRaw;
-		CByteVector *m_pOutputBytes = nullptr; // Borrowed output buffer for one command, including NUL bytes. Null between commands
+		CByteVector *m_pOutputBytes = nullptr;          // Borrowed output buffer for one command, including NUL bytes. Null between commands
+		TCFunction<void (CFileDiff &&_Diff)> m_fOnDiff; // Receives the result of each workspace comparison from the API's built-in diff
 		TCVector<CStr> m_Infos;
 		TCFunction<void (CStr const &_Info)> m_fOnInfo;
 		TCFunction<void (CStr const &_Text)> m_fOnText;
 		bool m_bError;
 		CStr m_LastError;
-		TCVector<int> m_ErrorCodes;            // The unique codes (ErrorId::UniqueCode) of the errors and warnings, which P4LANGUAGE doesn't translate
-		bool m_bErrorWithoutCode = false;      // An error given as text alone, without the codes
-		bool m_bHandlingError = false;         // Within HandleError, whose text OutputError gets
+		TCVector<int> m_ErrorCodes;                     // The unique codes (ErrorId::UniqueCode) of the errors and warnings, which P4LANGUAGE doesn't translate
+		bool m_bErrorWithoutCode = false;               // An error given as text alone, without the codes
+		bool m_bHandlingError = false;                  // Within HandleError, whose text OutputError gets
 		TCFunction<CStr (CStr const &_Prompt, Error *_pError)> m_fOnPrompt;
 		CStr m_PromtOverride;
 	};
@@ -284,10 +286,127 @@ namespace NMib::NPerforce
 		return ClientUser::Edit(_pFile, _pError);
 	}
 
+	namespace
+	{
+		// FileSys::Create chooses newline conversion from the file's line type.
+		auto fg_ComparedLineEnds(FileSysType _Type) -> CPerforceClient::EComparedLineEnds
+		{
+			LineType Type = LineTypeLocal;
+			switch (int(_Type & FST_L_MASK))
+			{
+			case FST_L_LF: Type = LineTypeRaw; break;
+			case FST_L_CR: Type = LineTypeCr; break;
+			case FST_L_CRLF: Type = LineTypeCrLf; break;
+			case FST_L_LFCRLF: Type = LineTypeLfcrlf; break;
+			}
+
+			switch (Type)
+			{
+			case LineTypeCr: return CPerforceClient::EComparedLineEnds::mc_CR;
+			case LineTypeCrLf: return CPerforceClient::EComparedLineEnds::mc_CRLF;
+			case LineTypeLfcrlf: return CPerforceClient::EComparedLineEnds::mc_LFCRLF;
+			default: return CPerforceClient::EComparedLineEnds::mc_None;
+			}
+		}
+	}
+
+	// Send hunk ranges to m_fOnDiff. Match ClientUser::Diff's built-in comparison. When a Unicode file needs
+	// conversion, use p4's UTF-8 temporary files and the client's LineEnd rules. Otherwise compare raw bytes with LF as
+	// the only line ending. A caller mapping ranges back to the workspace file must check that it stayed unchanged.
 	void CPerforceClient::CP4Client::Diff(FileSys *_pFile1, FileSys *_pFile2, int _DoPage, char *_pDiffFlags, Error *_pError)
 	{
-		// DConOut("P4: Diff" DNewLine, 0);
-		return ClientUser::Diff(_pFile1, _pFile2, _DoPage, _pDiffFlags, _pError);
+		if (!m_fOnDiff)
+			return ClientUser::Diff(_pFile1, _pFile2, _DoPage, _pDiffFlags, _pError);
+
+		CFileDiff Diff;
+		Diff.m_File = fg_DecodePerforceString(CAnsiStr(_pFile2->Name()), fg_FileNameEncoding(m_pClient->mp_FileNamesCharset));
+		if (!_pFile1->IsTextual() || !_pFile2->IsTextual())
+		{
+			Diff.m_bBinary = true;
+			m_fOnDiff(fg_Move(Diff));
+			return;
+		}
+
+		// Use separate file objects. Reopening one still held by the diff sequence overwrites its descriptor and leaks
+		// the original.
+		FileSys *pFile1 = File(FST_BINARY);
+		FileSys *pFile2 = File(FST_BINARY);
+		auto DeleteFiles = g_OnScopeExit / [&]
+			{
+				delete pFile1;
+				delete pFile2;
+			}
+		;
+
+		// ClientUser::Diff uses the files' charset when the client supplies no output charset.
+		int ContentCharset = _pFile1->GetContentCharSetPriv();
+		int OutputCharset = outputCharset;
+		if (_pFile1->IsUnicode() && !OutputCharset && ContentCharset == _pFile2->GetContentCharSetPriv())
+			OutputCharset = ContentCharset;
+
+		if (_pFile1->IsUnicode() && ContentCharset != OutputCharset && ContentCharset != CharSetApi::UTF_8)
+		{
+			pFile1->SetDeleteOnClose();
+			pFile1->MakeGlobalTemp();
+			pFile2->SetDeleteOnClose();
+			pFile2->MakeGlobalTemp();
+
+			CharSetCvt *pConverter = CharSetCvt::FindCvt(CharSetApi::CharSet(ContentCharset), CharSetApi::UTF_8);
+			auto DeleteConverter = g_OnScopeExit / [&]
+				{
+					delete pConverter;
+				}
+			;
+
+			_pFile1->Translator(pConverter);
+			_pFile1->Copy(pFile1, FPM_RW, _pError);
+			if (!_pError->Test())
+			{
+				if (pConverter)
+					pConverter->ResetErr();
+
+				FileSys *pWorkspace = File(_pFile2->GetType());
+				auto DeleteWorkspace = g_OnScopeExit / [&]
+					{
+						delete pWorkspace;
+					}
+				;
+				pWorkspace->SetCharSetPriv(_pFile2->GetCharSetPriv());
+				pWorkspace->SetContentCharSetPriv(_pFile2->GetContentCharSetPriv());
+				pWorkspace->Set(*_pFile2->Path());
+				pWorkspace->Translator(pConverter);
+				pWorkspace->Copy(pFile2, FPM_RW, _pError);
+			}
+
+			Diff.m_ComparedLineEnds = fg_ComparedLineEnds(_pFile2->GetType());
+			Diff.m_bConverted = true;
+		}
+		else
+		{
+			pFile1->Set(*_pFile1->Path());
+			pFile2->Set(*_pFile2->Path());
+		}
+
+		if (_pError->Test())
+			return;
+
+		DiffFlags Flags(_pDiffFlags);
+		::Diff Differ;
+		Differ.SetInput(pFile1, pFile2, Flags, _pError);
+		if (_pError->Test())
+			return;
+
+		Differ.DiffRanges
+			(
+				[](void *_pContext, LineNo _iOldFirst, LineNo _nOld, LineNo _iNewFirst, LineNo _nNew)
+				{
+					((CFileDiff *)_pContext)->m_Ranges.f_Insert(CDiffRange{umint(_iOldFirst), umint(_nOld), umint(_iNewFirst), umint(_nNew)});
+				}
+				, &Diff
+			)
+		;
+
+		m_fOnDiff(fg_Move(Diff));
 	}
 
 	void CPerforceClient::CP4Client::Merge(FileSys *_pBase, FileSys *_pLeg1, FileSys *_pLeg2, FileSys *_pResult, Error *_pError)
@@ -871,6 +990,8 @@ namespace NMib::NPerforce
 			WorkingDirectory = mp_ConnectionInfo.m_WorkingDirectory;
 		if (WorkingDirectory.f_IsEmpty())
 			WorkingDirectory = NFile::CFile::fs_GetCurrentDirectory();
+		mp_LoginDirectory = WorkingDirectory;
+		mp_pNonTaggedClient.f_Clear();
 
 		// A session that the connection or its settings made UTF-8 stays so until a non-Unicode server refuses it: on Windows the
 		// settings under a path outside the code page are only found with UTF-8 file names, and the API caches the user and client
@@ -3270,17 +3391,39 @@ namespace NMib::NPerforce
 		return true;
 	}
 
+	// Use the latest login's directory and effective settings so client file specs refer to the same workspace in the
+	// untagged session.
+	bool CPerforceClient::fp_GetNonTaggedClient()
+	{
+		DCheckApi("GetNonTaggedClient");
+
+		if (mp_pNonTaggedClient)
+			return true;
+
+		auto ConnectionInfo = f_GetConnectionInfo();
+		ConnectionInfo.m_bDisableTagging = true;
+		ConnectionInfo.m_Server = f_GetActiveServer();
+		ConnectionInfo.m_User = f_GetActiveUser();
+		ConnectionInfo.m_Client = f_GetActiveClient();
+		ConnectionInfo.m_Host = f_GetActiveHost();
+		mp_pNonTaggedClient = fg_Construct(ConnectionInfo);
+		if (!mp_pNonTaggedClient->f_Login(CStr(), mp_LoginDirectory))
+		{
+			mp_LastError = mp_pNonTaggedClient->f_GetLastError();
+			mp_pNonTaggedClient.f_Clear();
+			fOnError();
+			return false;
+		}
+
+		return true;
+	}
+
 	bool CPerforceClient::f_CreatePatch(CStr const &_Branch, bool _bFullContext, CStr &o_Patch)
 	{
 		DCheckApi(CStr::CFormat("CreatePatch({})") << _Branch);
 
-		if (!mp_pNonTaggedClient)
-		{
-			auto ConnectionInfo = f_GetConnectionInfo();
-			ConnectionInfo.m_bDisableTagging = true;
-			mp_pNonTaggedClient = fg_Construct(ConnectionInfo);
-			mp_pNonTaggedClient->f_Login(CStr());
-		}
+		if (!fp_GetNonTaggedClient())
+			return false;
 
 		if (!mp_pNonTaggedClient->fp_CreatePatchNonTagged(_Branch, _bFullContext, o_Patch))
 		{
@@ -5275,6 +5418,180 @@ namespace NMib::NPerforce
 		return true;
 	}
 
+	// Return one result per file p4 diff compares, including identical files. p4 uses the source of a move and the base
+	// revision of a pending same-file content resolve.
+	bool CPerforceClient::f_DiffOpenedFiles(TCVector<CStr> const &_Files, TCVector<CFileDiff> &o_Diffs)
+	{
+		DCheckApi("DiffOpenedFiles");
+
+		o_Diffs.f_Clear();
+		if (_Files.f_IsEmpty())
+			return true;
+
+		mp_pClient->m_fOnDiff = [&](CFileDiff &&_Diff)
+			{
+				o_Diffs.f_Insert(fg_Move(_Diff));
+			}
+		;
+
+		auto StopDiffs = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnDiff.f_Clear();
+			}
+		;
+
+		TCVector<CStr> Arguments = {"-du0"};
+		Arguments.f_Insert(_Files);
+		fp_Run("diff", Arguments);
+
+		if (mp_pClient->m_bError)
+		{
+			fOnError();
+			return false;
+		}
+
+		return true;
+	}
+
+	// p4 diff2 provides the patch in untagged output. By default it only reports a type mismatch, even for text versus
+	// utf8. Set _bAnyTypes to compare different types as text.
+	bool CPerforceClient::f_DiffRevisions(CStr const &_File1, CStr const &_File2, CFileDiff &o_Diff, bool _bAnyTypes)
+	{
+		DCheckApi(CStr::CFormat("DiffRevisions({}, {})") << _File1 << _File2);
+
+		if (!fp_GetNonTaggedClient())
+			return false;
+
+		if (!mp_pNonTaggedClient->fp_DiffRevisionsNonTagged(_File1, _File2, o_Diff, _bAnyTypes))
+		{
+			mp_LastError = mp_pNonTaggedClient->f_GetLastError();
+			fOnError();
+			return false;
+		}
+
+		return true;
+	}
+
+	// Each pair starts with "==== <file>#<rev> (<type>) - <file>#<rev> (<type>) ==== <status>". An absent side is
+	// "<none>". The patch follows the header.
+	bool CPerforceClient::fp_DiffRevisionsNonTagged(CStr const &_File1, CStr const &_File2, CFileDiff &o_Diff, bool _bAnyTypes)
+	{
+		DCheckApi(CStr::CFormat("DiffRevisions({}, {})") << _File1 << _File2);
+
+		o_Diff = {};
+		mp_pClient->m_fOnInfo = [&](CStr const &_Info)
+			{
+				if (!_Info.f_StartsWith("==== "))
+					return;
+
+				CStr Header = _Info.f_RemovePrefix("==== ");
+				aint iEnd = Header.f_FindReverse(" ====");
+				if (iEnd < 0)
+					return;
+
+				o_Diff.m_Status = Header.f_Extract(iEnd + 5).f_Trim();
+				CStr Files = Header.f_Left(iEnd);
+
+				auto fSplit = [](CStr const &_Side, CStr &o_File, CStr &o_Type)
+					{
+						o_File = _Side;
+						o_Type.f_Clear();
+						if (!_Side.f_EndsWith(")"))
+							return;
+
+						aint iType = _Side.f_FindReverse(" (");
+						if (iType < 0)
+							return;
+
+						o_File = _Side.f_Left(iType);
+						o_Type = _Side.f_Extract(iType + 2).f_RemoveSuffix(")");
+					}
+				;
+
+				// Depot paths escape '#' as %23. Find the first revision and type before looking for the " - "
+				// separator, which can also appear in a path.
+				aint iSeparator = -1;
+				if (Files.f_StartsWith("<none> - "))
+					iSeparator = 6;
+				else if (aint iRevision = Files.f_FindChar('#'); iRevision >= 0)
+				{
+					CStr Behind = Files.f_Extract(iRevision);
+					aint iType = Behind.f_Find(" (");
+					aint iTypeEnd = iType >= 0 ? Behind.f_Extract(iType).f_FindChar(')') : -1;
+					if (iTypeEnd >= 0 && Behind.f_Extract(iType + iTypeEnd + 1).f_StartsWith(" - "))
+						iSeparator = iRevision + iType + iTypeEnd + 1;
+				}
+
+				if (iSeparator < 0)
+					return;
+
+				CStr File1;
+				fSplit(Files.f_Left(iSeparator), File1, o_Diff.m_Type1);
+				fSplit(Files.f_Extract(iSeparator + 3), o_Diff.m_File, o_Diff.m_Type2);
+			}
+		;
+
+		CByteVector Diff;
+		mp_pClient->m_pOutputBytes = &Diff;
+		auto StopOutput = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnInfo.f_Clear();
+				mp_pClient->m_pOutputBytes = nullptr;
+			}
+		;
+
+		if (_bAnyTypes)
+			fp_Run("diff2", {"-t", "-du0", _File1, _File2});
+		else
+			fp_Run("diff2", {"-du0", _File1, _File2});
+
+		if (mp_pClient->m_bError)
+		{
+			fOnError();
+			return false;
+		}
+
+		// A unified hunk header without a count means one line. Split on LF even if the patch has NUL bytes. Hunk body
+		// lines cannot start with '@'.
+		auto fRange = [](CStr const &_Range, umint &o_iFirst, umint &o_nLines)
+			{
+				CStr Count = _Range;
+				CStr First = NStr::fg_GetStrSepNoTrim(Count, ",");
+				if (First == _Range)
+					Count = "1";
+				// Bound the digit count before parsing to prevent overflow.
+				if (!First.f_IsNumeric() || !Count.f_IsNumeric() || First.f_GetLen() > 18 || Count.f_GetLen() > 18)
+					return false;
+
+				o_iFirst = NStr::fg_StrToIntBase10(First.f_GetStr(), umint(0));
+				o_nLines = NStr::fg_StrToIntBase10(Count.f_GetStr(), umint(0));
+				return true;
+			}
+		;
+
+		CStr DiffText(NStr::CAllowNUL(), (ch8 const *)Diff.f_GetArray(), Diff.f_GetLen());
+		for (auto const &Line : DiffText.f_Split("\n"))
+		{
+			if (!Line.f_StartsWith("@@ -"))
+				continue;
+
+			CStr Rest = Line.f_RemovePrefix("@@ -");
+			CStr Old = NStr::fg_GetStrSepNoTrim(Rest, " +");
+			CStr New = NStr::fg_GetStrSepNoTrim(Rest, " ");
+			CDiffRange Range;
+			if (!fRange(Old, Range.m_iOldFirst, Range.m_nOld) || !fRange(New, Range.m_iNewFirst, Range.m_nNew))
+			{
+				mp_LastError = "The differences p4 diff2 gave have a hunk without ranges of lines: {}"_f << Line;
+				fOnError();
+				return false;
+			}
+
+			o_Diff.m_Ranges.f_Insert(Range);
+		}
+
+		return true;
+	}
+
 	bool CPerforceClient::f_JobExists(CStr const &_Job)
 	{
 		DCheckApi(CStr::CFormat("JobExists({})") << _Job);
@@ -6243,6 +6560,20 @@ namespace NMib::NPerforce
 		CByteVector Contents;
 		fp_Throw(mp_Client.f_GetFileContents(_Path, _bExpandKeywords, Contents));
 		return Contents;
+	}
+
+	TCVector<CPerforceClient::CFileDiff> CPerforceClientThrow::f_DiffOpenedFiles(TCVector<CStr> const &_Files)
+	{
+		TCVector<CPerforceClient::CFileDiff> Diffs;
+		fp_Throw(mp_Client.f_DiffOpenedFiles(_Files, Diffs));
+		return Diffs;
+	}
+
+	CPerforceClient::CFileDiff CPerforceClientThrow::f_DiffRevisions(CStr const &_File1, CStr const &_File2, bool _bAnyTypes)
+	{
+		CPerforceClient::CFileDiff Diff;
+		fp_Throw(mp_Client.f_DiffRevisions(_File1, _File2, Diff, _bAnyTypes));
+		return Diff;
 	}
 
 	TCVector<CStr> CPerforceClientThrow::f_GetStreams()
