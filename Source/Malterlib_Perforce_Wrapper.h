@@ -208,14 +208,14 @@ namespace NMib::NPerforce
 			CStr m_HeadType;
 			CStr m_HeadTime;
 			uint32 m_HeadRev = 0;
-			uint32 m_HeadChange = 0;
+			uint64 m_HeadChange = 0; // Can exceed 32 bits when sys.types.allow64 is enabled
 			uint64 m_HeadModTime = 0;
 			uint32 m_HaveRev = 0;
-			CStr m_Action;          // Empty when the file is not open
-			CStr m_Type;            // Opened type, which can differ from the head type
-			CStr m_ResolveBaseFile; // Base depot file for a pending content resolve from this file, otherwise empty
+			CStr m_Action;           // Empty when the file is not open
+			CStr m_Type;             // Opened type, which can differ from the head type
+			CStr m_ResolveBaseFile;  // Base depot file for a pending content resolve from this file, otherwise empty
 			uint32 m_ResolveBaseRev = 0;
-			CStr m_MovedFile;       // Other end of a move: source for move/add, destination for move/delete
+			CStr m_MovedFile;        // Other end of a move: source for move/add, destination for move/delete
 		};
 
 		struct CMapping
