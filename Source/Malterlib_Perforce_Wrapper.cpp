@@ -543,6 +543,42 @@ namespace NMib::NPerforce
 		return mp_ConnectionInfo.m_Client;
 	}
 
+	// Includes the server selected by p4 settings.
+	CStr CPerforceClient::f_GetActiveServer()
+	{
+		if (!mp_pAPI)
+			return mp_ConnectionInfo.m_Server;
+
+		return f_DecodeStr(mp_pAPI->GetPort().Text());
+	}
+
+	// Includes the user selected by p4 settings.
+	CStr CPerforceClient::f_GetActiveUser()
+	{
+		if (!mp_pAPI)
+			return mp_ConnectionInfo.m_User;
+
+		return f_DecodeStr(mp_pAPI->GetUser().Text());
+	}
+
+	// Includes the workspace selected by p4 settings.
+	CStr CPerforceClient::f_GetActiveClient()
+	{
+		if (!mp_pAPI)
+			return mp_ConnectionInfo.m_Client;
+
+		return f_DecodeStr(mp_pAPI->GetClient().Text());
+	}
+
+	// This is the host reported to the server, including any override from p4 settings.
+	CStr CPerforceClient::f_GetActiveHost()
+	{
+		if (!mp_pAPI)
+			return mp_ConnectionInfo.m_Host;
+
+		return f_DecodeStr(mp_pAPI->GetHost().Text());
+	}
+
 	CPerforceClient::CConnectionInfo const &CPerforceClient::f_GetConnectionInfo() const
 	{
 		return mp_ConnectionInfo;
@@ -2613,6 +2649,8 @@ namespace NMib::NPerforce
 		}
 	}
 
+	// Accept the changed side when only one side differs from the base. Leave two-sided changes to the user even when
+	// they can merge without conflicts. Use f_GetUnresolvedFiles to list them. An empty resolve queue succeeds.
 	bool CPerforceClient::f_ResolveSafe(CStr const &_File, uint32 _Changelist)
 	{
 		DCheckApi(CStr::CFormat("ResolveSafe({})") << _File);
@@ -2631,11 +2669,82 @@ namespace NMib::NPerforce
 
 		fp_Run("resolve", Arguments);
 
-		if (mp_pClient->m_bError)
+		if (mp_pClient->m_bError && !mp_pClient->f_HasOnlyErrors({&MsgDm::ExTORESOLVE}))
 		{
 			fOnError();
 			return false;
 		}
+		return true;
+	}
+
+	// List pending resolves for _File. A zero _Changelist means no changelist filter. A file can appear more than once,
+	// for example for content and type resolves.
+	bool CPerforceClient::f_GetUnresolvedFiles(CStr const &_File, uint32 _Changelist, TCVector<CUnresolvedFile> &o_Files)
+	{
+		DCheckApi(CStr::CFormat("GetUnresolvedFiles({})") << _File);
+
+		// Require tagged output so missing record fields cannot look like an empty resolve queue.
+		if (mp_ConnectionInfo.m_bDisableTagging)
+		{
+			mp_LastError = "Listing the files that need resolving needs a session with tagged output";
+			fOnError();
+			return false;
+		}
+
+		TCVector<CStr> Arguments;
+
+		Arguments.f_Insert("-n");
+		if (_Changelist != 0)
+		{
+			Arguments.f_Insert("-c");
+			Arguments.f_Insert(CStr::fs_ToStr(_Changelist));
+		}
+
+		if (!_File.f_IsEmpty())
+			Arguments.f_Insert(_File);
+
+		fp_Run("resolve", Arguments);
+
+		if (mp_pClient->m_bError && !mp_pClient->f_HasOnlyErrors({&MsgDm::ExTORESOLVE}))
+		{
+			fOnError();
+			return false;
+		}
+
+		// An empty line ends each tagged resolve record.
+		CUnresolvedFile File;
+		auto fFinishFile = [&]
+			{
+				if (!File.m_ClientFile.f_IsEmpty())
+					o_Files.f_Insert(fg_Move(File));
+				File = {};
+			}
+		;
+
+		for (CStr const &Info : mp_pClient->m_Infos)
+		{
+			if (Info.f_IsEmpty())
+			{
+				fFinishFile();
+				continue;
+			}
+
+			CStr Value = Info;
+			CStr Key = NStr::fg_GetStrSepNoTrim(Value, " ");
+
+			if (Key == "clientFile")
+				File.m_ClientFile = fg_MalterlibPath(Value);
+			else if (Key == "fromFile")
+				File.m_FromFile = Value;
+			else if (Key == "resolveType")
+				File.m_ResolveType = Value;
+			else if (Key == "startFromRev")
+				File.m_StartFromRev = Value.f_ToInt(uint32(0));
+			else if (Key == "endFromRev")
+				File.m_EndFromRev = Value.f_ToInt(uint32(0));
+		}
+		fFinishFile();
+
 		return true;
 	}
 
@@ -5736,6 +5845,26 @@ namespace NMib::NPerforce
 		return mp_Client.f_GetClient();
 	}
 
+	CStr CPerforceClientThrow::f_GetActiveServer()
+	{
+		return mp_Client.f_GetActiveServer();
+	}
+
+	CStr CPerforceClientThrow::f_GetActiveUser()
+	{
+		return mp_Client.f_GetActiveUser();
+	}
+
+	CStr CPerforceClientThrow::f_GetActiveClient()
+	{
+		return mp_Client.f_GetActiveClient();
+	}
+
+	CStr CPerforceClientThrow::f_GetActiveHost()
+	{
+		return mp_Client.f_GetActiveHost();
+	}
+
 	CPerforceClient::CConnectionInfo const &CPerforceClientThrow::f_GetConnectionInfo() const
 	{
 		return mp_Client.f_GetConnectionInfo();
@@ -6245,6 +6374,13 @@ namespace NMib::NPerforce
 	void CPerforceClientThrow::f_ResolveSafe(CStr const &_File, uint32 _ChangeList)
 	{
 		fp_Throw(mp_Client.f_ResolveSafe(_File, _ChangeList));
+	}
+
+	TCVector<CPerforceClient::CUnresolvedFile> CPerforceClientThrow::f_GetUnresolvedFiles(CStr const &_File, uint32 _ChangeList)
+	{
+		TCVector<CPerforceClient::CUnresolvedFile> Files;
+		fp_Throw(mp_Client.f_GetUnresolvedFiles(_File, _ChangeList, Files));
+		return Files;
 	}
 
 	void CPerforceClientThrow::f_ResolveAutomatic(CStr const &_File, uint32 _ChangeList, bool _bRequireResolved)
