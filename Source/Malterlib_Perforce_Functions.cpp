@@ -103,12 +103,13 @@ CStr CPerforceFunctions::fs_GetCommonPath(CStr const &_First, CStr const &_Secon
 	return _First.f_Left(pParse0 - pParse0Start);
 }
 
+// Look up the effective workspace, which can come from p4 settings.
 CStr CPerforceFunctions::f_GetCurrentStream() const
 {
 	CStr CurrentStream;
 	m_pClient->f_GetClient
 		(
-			m_pClient->f_GetClient()
+			m_pClient->f_GetActiveClient()
 			, [&](CStr const &_Key, CStr const &_Value)
 			{
 				if (_Key == "Stream")
