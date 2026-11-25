@@ -79,8 +79,8 @@ namespace NMib::NPerforce
 	}
 
 #ifdef DPlatformFamily_Windows
-	// The path Windows opens for _Path, with Malterlib's separators: . and .. resolved by the names as GetFullPathNameW resolves
-	// them, which stops at a drive's root or a UNC share's root, and a rooted path without a drive on the current drive.
+	// Resolve `.` and `..` with GetFullPathNameW, which stops at a drive or UNC share root. Use Malterlib separators
+	// and lowercase the current drive when Windows supplies it. Preserve a drive letter explicit in _Path.
 	NStr::CStr fg_WindowsFullPath(NStr::CStr const &_Path)
 	{
 		if (_Path.f_IsEmpty())
@@ -100,7 +100,14 @@ namespace NMib::NPerforce
 		FullPath.f_SetAt(nWritten, 0);
 		FullPath.f_TrimSize();
 
-		return NFile::CFile::fs_GetMalterlibPath(NStr::CStr(FullPath));
+		NStr::CStr Result = NFile::CFile::fs_GetMalterlibPath(NStr::CStr(FullPath));
+		if (Result.f_GetLen() >= 2 && Result[1] == ':')
+		{
+			bool bDriveGiven = _Path.f_GetLen() >= 2 && _Path[1] == ':';
+			Result.f_SetAt(0, bDriveGiven ? _Path[0] : NStr::fg_CharLowerCase(Result[0]));
+		}
+
+		return Result;
 	}
 #endif
 
