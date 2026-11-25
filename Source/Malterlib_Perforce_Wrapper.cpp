@@ -360,6 +360,91 @@ namespace NMib::NPerforce
 			return CPerforceClient::EAction_Unknown;
 	}
 
+	// fstat -Or groups resolve fields by numeric suffix.
+	struct CScheduledResolves
+	{
+		struct CResolve
+		{
+			CStr m_BaseFile;
+			CStr m_FromFile;
+			uint32 m_BaseRev = 0;
+			CStr m_Type;
+			CStr m_Action; // "unresolved" while pending, otherwise the recorded action, such as "merge from"
+		};
+
+		TCMap<uint32, CResolve> m_Resolves;
+	};
+
+	void fg_ReadFileStatsField(CStr const &_Command, CStr const &_Data, CPerforceClient::CFileStats &o_Stats, CScheduledResolves &o_Resolves)
+	{
+		auto fResolve = [&](CStr const &_Name) -> CScheduledResolves::CResolve *
+			{
+				if (!_Command.f_StartsWith(_Name))
+					return nullptr;
+
+				CStr Index = _Command.f_RemovePrefix(_Name);
+				if (!Index.f_IsNumeric())
+					return nullptr;
+
+				return &o_Resolves.m_Resolves[Index.f_ToInt(uint32(0))];
+			}
+		;
+
+		if (_Command == "depotFile")
+			o_Stats.m_DepotFile = _Data;
+		else if (_Command == "clientFile")
+			o_Stats.m_ClientFile = _Data;
+		else if (_Command == "isMapped")
+			o_Stats.m_bIsMapped = _Data != "";
+		else if (_Command == "headAction")
+			o_Stats.m_HeadAction = fg_ConvertAction(_Data);
+		else if (_Command == "headType")
+			o_Stats.m_HeadType = _Data;
+		else if (_Command == "headTime")
+			o_Stats.m_HeadTime = _Data;
+		else if (_Command == "headRev")
+			o_Stats.m_HeadRev = _Data.f_ToInt(uint32(0));
+		else if (_Command == "headChange")
+			o_Stats.m_HeadChange = _Data.f_ToInt(uint32(0));
+		else if (_Command == "headModTime")
+			o_Stats.m_HeadModTime = _Data.f_ToInt(uint64(0));
+		else if (_Command == "haveRev")
+			o_Stats.m_HaveRev = _Data.f_ToInt(uint32(0));
+		else if (_Command == "action")
+			o_Stats.m_Action = _Data;
+		else if (_Command == "type")
+			o_Stats.m_Type = _Data;
+		else if (auto *pBaseFile = fResolve("resolveBaseFile"))
+			pBaseFile->m_BaseFile = _Data;
+		else if (auto *pFromFile = fResolve("resolveFromFile"))
+			pFromFile->m_FromFile = _Data;
+		else if (auto *pBaseRev = fResolve("resolveBaseRev"))
+			pBaseRev->m_BaseRev = _Data.f_ToInt(uint32(0));
+		else if (auto *pType = fResolve("resolveType"))
+			pType->m_Type = _Data;
+		else if (auto *pAction = fResolve("resolveAction"))
+			pAction->m_Action = _Data;
+		else if (_Command == "movedFile")
+			o_Stats.m_MovedFile = _Data;
+	}
+
+	// Only a pending content resolve from the same depot file supplies the base used by p4 diff. An integration from
+	// another file can name the same base but does not qualify. fstat -Or includes completed resolves until submit, so
+	// check the action before using one.
+	void fg_SetResolveBase(CScheduledResolves const &_Resolves, CPerforceClient::CFileStats &o_Stats)
+	{
+		for (auto const &Resolve : _Resolves.m_Resolves)
+		{
+			bool bFromFile = Resolve.m_FromFile == o_Stats.m_DepotFile && Resolve.m_BaseFile == o_Stats.m_DepotFile;
+			if (Resolve.m_Action == "unresolved" && Resolve.m_Type == "content" && bFromFile)
+			{
+				o_Stats.m_ResolveBaseFile = Resolve.m_BaseFile;
+				o_Stats.m_ResolveBaseRev = Resolve.m_BaseRev;
+				return;
+			}
+		}
+	}
+
 	CPerforceClient::CPerforceClient(CPerforceClient::CConnectionInfo const &_Info)
 	{
 		mp_bUTF8 = false;
@@ -3477,43 +3562,53 @@ namespace NMib::NPerforce
 
 	bool CPerforceClient::f_FileStats(CStr const &_File, CFileStats &_Stats)
 	{
+		return fp_FileStats({"-Or"}, _File, _Stats);
+	}
+
+	// Where an overlay maps several depot files to the path, return stats for the one opened in the workspace.
+	bool CPerforceClient::f_OpenedFileStats(CStr const &_File, CFileStats &_Stats)
+	{
+		return fp_FileStats({"-Or", "-Ro"}, _File, _Stats);
+	}
+
+	// Where an overlay maps several depot files to the path, use the one the workspace synced. Return empty stats if
+	// the workspace has no revision.
+	bool CPerforceClient::f_HaveFileStats(CStr const &_File, CFileStats &_Stats)
+	{
+		if (fp_FileStats({}, _File + "#have", _Stats))
+			return true;
+
+		if (!mp_pClient->f_HasOnlyErrors({&MsgDm::ExHAVE, &MsgDm::ExATHAVE, &MsgDm::ExFILE, &MsgDm::ExVIEW}))
+			return false;
+
+		_Stats = CFileStats();
+		return true;
+	}
+
+	bool CPerforceClient::fp_FileStats(TCVector<CStr> const &_Options, CStr const &_File, CFileStats &_Stats)
+	{
+		// Clear fields absent from this fstat response, even when the caller reuses the result.
+		_Stats = CFileStats();
+
 		DCheckApi(CStr::CFormat("FileStats({})") << _File);
 
-		TCVector<CStr> Arguments;
-
+		TCVector<CStr> Arguments = _Options;
 		Arguments.f_Insert("-m");
 		Arguments.f_Insert("1");
 		Arguments.f_Insert(_File);
 
 		fp_Run("fstat", Arguments);
 
+		CScheduledResolves Resolves;
 		for (CStr const &CurInfo : mp_pClient->m_Infos)
 		{
 			CStr Command;
 			CStr Data;
 			(CStr::CParse("{} {}") >> Command >> Data).f_Parse(CurInfo);
 
-			if (Command == "depotFile")
-				_Stats.m_DepotFile = Data;
-			else if (Command == "clientFile")
-				_Stats.m_ClientFile = Data;
-			else if (Command == "isMapped")
-				_Stats.m_bIsMapped = Data != "";
-			else if (Command == "headAction")
-				_Stats.m_HeadAction = fg_ConvertAction(Data);
-			else if (Command == "headType")
-				_Stats.m_HeadType = Data;
-			else if (Command == "headTime")
-				_Stats.m_HeadTime = Data;
-			else if (Command == "headRev")
-				_Stats.m_HeadRev = Data.f_ToInt(uint32(0));
-			else if (Command == "headChange")
-				_Stats.m_HeadChange = Data.f_ToInt(uint32(0));
-			else if (Command == "headModTime")
-				_Stats.m_HeadModTime = Data.f_ToInt(uint64(0));
-			else if (Command == "haveRev")
-				_Stats.m_HaveRev = Data.f_ToInt(uint32(0));
+			fg_ReadFileStatsField(Command, Data, _Stats, Resolves);
 		}
+		fg_SetResolveBase(Resolves, _Stats);
 
 		if (mp_pClient->m_bError)
 		{
@@ -6641,6 +6736,20 @@ namespace NMib::NPerforce
 	{
 		CPerforceClient::CFileStats Ret;
 		fp_Throw(mp_Client.f_FileStats(_File, Ret));
+		return Ret;
+	}
+
+	CPerforceClient::CFileStats CPerforceClientThrow::f_OpenedFileStats(CStr const &_File)
+	{
+		CPerforceClient::CFileStats Ret;
+		fp_Throw(mp_Client.f_OpenedFileStats(_File, Ret));
+		return Ret;
+	}
+
+	CPerforceClient::CFileStats CPerforceClientThrow::f_HaveFileStats(CStr const &_File)
+	{
+		CPerforceClient::CFileStats Ret;
+		fp_Throw(mp_Client.f_HaveFileStats(_File, Ret));
 		return Ret;
 	}
 
