@@ -74,6 +74,16 @@ namespace NMib::NPerforce
 		}
 	}
 
+	// Convert LF input to the test client's LineEnd local format, which uses CRLF on Windows.
+	CStr CPerforceTestServer::fs_WorkspaceText(CStr const &_Text)
+	{
+#ifdef DPlatformFamily_Windows
+		return _Text.f_Replace("\n", "\r\n");
+#else
+		return _Text;
+#endif
+	}
+
 	// Empty when not found, which tests report as a skip: Perforce doesn't ship p4d for every platform.
 	CStr CPerforceTestServer::fs_FindServerExecutable(CStr const &_Name)
 	{
