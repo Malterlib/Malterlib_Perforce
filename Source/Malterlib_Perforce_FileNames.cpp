@@ -20,6 +20,7 @@
 #include "charcvt.h"
 #include "charset.h"
 #include "enviro.h"
+#include "pathsys.h"
 #ifdef DCompiler_MSVC
 #	pragma warning(pop)
 #endif
@@ -55,6 +56,18 @@ namespace NMib::NPerforce
 			return _Directory;
 
 		return _Directory + "/";
+	}
+
+	// Use p4's ToParent on a UTF-8 path. Ignore trailing separators when finding the parent. Return the path itself at
+	// a filesystem, drive or UNC share root. Backslashes are literal outside Windows.
+	NStr::CStr fg_ParentDirectory(NStr::CStr const &_Path)
+	{
+		PathSysUPtr pPath = PathSys::CreateUPtr();
+		pPath->SetCharSet(CharSetApi::UTF_8);
+		pPath->Set(_Path.f_GetStr(), _Path.f_GetLen());
+		pPath->ToParent();
+
+		return NStr::CStr(pPath->Text(), pPath->Length());
 	}
 
 	// The path with the separator of the platform, which the Perforce API uses.
@@ -214,6 +227,75 @@ namespace NMib::NPerforce
 		Charsets.m_bTranslated = true;
 		Charsets.m_FileSystem = fg_FileNameEncoding(Command);
 		return Charsets;
+	}
+
+	namespace
+	{
+		// Normalize separators and trim trailing ones unless the path consists entirely of separators.
+		NStr::CStr fg_LexicalPath(NStr::CStr const &_Path)
+		{
+			NStr::CStr Path = fg_MalterlibPath(_Path);
+			NStr::CStr Trimmed = Path.f_TrimRight("/");
+			if (Trimmed.f_IsEmpty() && !Path.f_IsEmpty())
+				return "/";
+
+			return Trimmed;
+		}
+	}
+
+	// Compare normalized paths at a directory boundary and return the suffix in o_Relative. Backslashes are literal
+	// outside Windows.
+	bool fg_IsLexicallyIn(NStr::CStr const &_Path, NStr::CStr const &_Directory, NStr::CStr &o_Relative)
+	{
+		if (_Path == _Directory)
+		{
+			o_Relative.f_Clear();
+			return true;
+		}
+
+		auto Prefix = fg_DirectoryPrefix(_Directory);
+		if (!_Path.f_StartsWith(Prefix))
+			return false;
+
+		o_Relative = _Path.f_RemovePrefix(Prefix);
+		return true;
+	}
+
+	bool fg_IsLexicallyIn(NStr::CStr const &_Path, NStr::CStr const &_Directory)
+	{
+		NStr::CStr Relative;
+		return fg_IsLexicallyIn(_Path, _Directory, Relative);
+	}
+
+	// Compare the names p4 climbs without resolving symlinks. An empty config root allows all directories.
+	bool fg_IsInConfigRoot(NStr::CStr const &_Directory, NStr::CStr const &_ConfigRoot)
+	{
+		if (_ConfigRoot.f_IsEmpty())
+			return true;
+
+		return fg_IsLexicallyIn(fg_LexicalPath(_Directory), fg_LexicalPath(_ConfigRoot));
+	}
+
+	// Apply the config boundary to the path p4 walks, so symlink targets do not affect eligibility. An empty root
+	// imposes no boundary.
+	bool fg_IsConfigFileInRoot(NStr::CStr const &_File, NStr::CStr const &_ConfigRoot)
+	{
+		if (_ConfigRoot.f_IsEmpty())
+			return true;
+
+		NStr::CStr File = fg_LexicalPath(_File);
+		NStr::CStr Root = fg_LexicalPath(_ConfigRoot);
+		NStr::CStr Relative;
+		if (File == Root || !fg_IsLexicallyIn(File, Root, Relative))
+			return false;
+
+		for (auto const &Component : Relative.f_Split("/"))
+		{
+			if (Component == "..")
+				return false;
+		}
+
+		return true;
 	}
 
 	// The encoding the API takes file names in with the file names' charset (SetTrans' fnames, NOCONV untranslated): on Windows

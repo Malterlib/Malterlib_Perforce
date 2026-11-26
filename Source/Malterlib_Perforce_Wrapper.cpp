@@ -476,6 +476,18 @@ namespace NMib::NPerforce
 		}
 	}
 
+	// Match fs_GetSettings by rejecting nonregular files and P4CONFIG files outside the spelled config root. The enviro
+	// file is exempt from the directory boundary.
+	int CPerforceClient::fsp_FilterSettingsFile(char const *_pPath, int _Charset, char const *_pDirectory, void *_pContext)
+	{
+		auto *pThis = (CPerforceClient *)_pContext;
+		CStr ConfigRoot = _pDirectory && pThis ? pThis->mp_ConfigRoot : CStr();
+		if (ConfigRoot && !fg_IsInConfigRoot(fg_DecodePerforceString(CAnsiStr(_pDirectory), fg_FileNameEncoding(_Charset)), ConfigRoot))
+			return 0;
+
+		return CPerforceIgnore::fs_FilterSettingsFile(_pPath, _Charset, ConfigRoot);
+	}
+
 	CPerforceClient::EAction fg_ConvertAction(CStr const &_Action)
 	{
 		if (_Action == "add")
@@ -588,7 +600,8 @@ namespace NMib::NPerforce
 		// constructed, which a FIFO among them blocks, so the settings are made here, with the connection's enviro file and
 		// P4CONFIG applied before anything is read from them.
 		mp_pEnviro = fg_ConstructObject<Enviro>(NMemory::CDefaultAllocator());
-		mp_pEnviro->SetFileFilter(CPerforceIgnore::fs_FilterSettingsFile);
+		mp_ConfigRoot = _Info.m_ConfigRoot;
+		mp_pEnviro->SetFileFilter(fsp_FilterSettingsFile, this);
 		if (_Info.m_Environment)
 		{
 			StrBufDict Environment;
@@ -7209,28 +7222,28 @@ namespace NMib::NPerforce
 		fp_Throw(mp_Client.f_DeleteBranch(_Name));
 	}
 
-	// Log in from the nearest directory at or above _Path with a regular .p4config, using the settings read there.
-	// Return null if none exists.
-	auto CPerforceClientThrow::fs_GetFromP4Config(CStr const &_Path, TCMap<CStr, CStr> const &_Environment, CPerforceIgnore::CRegistrySettings const &_Registry)
+	// Log in from the nearest directory at or above _Path with an eligible .p4config inside _ConfigRoot. Return null if
+	// no such directory exists.
+	auto CPerforceClientThrow::fs_GetFromP4Config(CStr const &_Path, TCMap<CStr, CStr> const &_Environment, CPerforceIgnore::CRegistrySettings const &_Registry, CStr const &_ConfigRoot)
 		-> NStorage::TCUniquePointer<CPerforceClientThrow>
 	{
-		for (CStr Directory = CFile::fs_GetPath(_Path); !Directory.f_IsEmpty();)
-		{
-			auto Settings = CPerforceIgnore::fs_GetSettings(Directory, _Environment, _Registry);
-			if (Settings.f_GetSettingsFiles(Directory).m_ConfigFile)
-			{
-				NStorage::TCUniquePointer<CPerforceClientThrow> pClient = fg_Construct(CPerforceClient::fs_GetConnectionInfo(Directory, Settings, _Environment));
-				pClient->f_Login(CStr(), Directory);
-				return pClient;
-			}
+		// Walk the names as p4 does, preserving literal backslashes outside Windows. Read settings again at the
+		// directory selected for login so relative names resolve from that directory.
+		CStr Start = fg_ParentDirectory(_Path);
+		if (Start.f_IsEmpty())
+			return nullptr;
 
-			CStr Parent = CFile::fs_GetPath(Directory);
-			if (Parent == Directory)
-				break;
-			Directory = Parent;
-		}
+		auto Settings = CPerforceIgnore::fs_GetSettings(Start, _Environment, _Registry, _ConfigRoot);
+		CStr Directory = Settings.f_FindSettingsConfigDirectory(Start);
+		if (Directory.f_IsEmpty())
+			return nullptr;
 
-		return nullptr;
+		if (Directory != Start)
+			Settings = CPerforceIgnore::fs_GetSettings(Directory, _Environment, _Registry, _ConfigRoot);
+
+		NStorage::TCUniquePointer<CPerforceClientThrow> pClient = fg_Construct(CPerforceClient::fs_GetConnectionInfo(Directory, Settings, _Environment));
+		pClient->f_Login(CStr(), Directory);
+		return pClient;
 	}
 
 	// Log o_Client in from the nearest directory at or above _Path with the config file named by its P4CONFIG setting.
@@ -7274,15 +7287,16 @@ namespace NMib::NPerforce
 		Info.m_ConfigName = CStr(".p4config");
 		Info.m_EnviroFile = _Settings.m_EnviroFile;
 		Info.m_Environment = _Environment;
+		Info.m_ConfigRoot = _Settings.m_ConfigRoot;
 
 		return Info;
 	}
 
-	// Check whether the directory has a regular .p4config under these settings.
-	bool CPerforceClient::fs_HasP4Config(CStr const &_Path, TCMap<CStr, CStr> const &_Environment, CPerforceIgnore::CRegistrySettings const &_Registry)
+	// Check whether the directory has a .p4config that can supply settings within _ConfigRoot.
+	bool CPerforceClient::fs_HasP4Config(CStr const &_Path, TCMap<CStr, CStr> const &_Environment, CPerforceIgnore::CRegistrySettings const &_Registry, CStr const &_ConfigRoot)
 	{
-		auto Settings = CPerforceIgnore::fs_GetSettings(_Path, _Environment, _Registry);
-		return !Settings.f_GetSettingsFiles(_Path).m_ConfigFile.f_IsEmpty();
+		auto Settings = CPerforceIgnore::fs_GetSettings(_Path, _Environment, _Registry, _ConfigRoot);
+		return !Settings.f_GetSettingsConfigFile(_Path).f_IsEmpty();
 	}
 
 	// Use the P4CONFIG filename from the process's p4 settings.

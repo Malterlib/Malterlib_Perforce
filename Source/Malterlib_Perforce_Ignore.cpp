@@ -141,81 +141,39 @@ namespace NMib::NPerforce
 #endif
 		}
 
+		// Return the type and name of the path p4 opens in this encoding. On Windows use the first candidate that
+		// exists, or the first candidate if all are missing.
+		EPathType fg_OpenedPathType(char const *_pPath, EPerforceEncoding _Encoding, CStr &o_Name)
+		{
+#ifdef DPlatformFamily_Windows
+			TCVector<CStr> Names = fg_FileNames(CAnsiStr(_pPath), _Encoding);
+			for (auto &Name : Names)
+			{
+				if (EPathType Type = fg_GetPathType(Name); Type != EPathType_Missing)
+				{
+					o_Name = Name;
+					return Type;
+				}
+			}
+			o_Name = Names.f_IsEmpty() ? CStr() : Names[0];
+			return EPathType_Missing;
+#else
+			o_Name = _pPath;
+			return fg_GetPathType(o_Name);
+#endif
+		}
+
 		// Every rule file the matcher reads passes here before it is opened: only regular files are read, as reading a FIFO
 		// without a writer blocks. The path is the bytes the matcher opens the file by.
 		int fg_FilterRuleFile(char const *_pPath)
 		{
 #ifdef DPlatformFamily_Windows
-			// The file the API opens: the first of the names it tries that exists.
-			for (auto &Name : fg_FileNames(CAnsiStr(_pPath), fg_APIFileNameEncoding()))
-			{
-				if (EPathType Type = fg_GetPathType(Name); Type != EPathType_Missing)
-					return Type == EPathType_File;
-			}
-			return 0;
+			auto Encoding = fg_APIFileNameEncoding();
 #else
-			return fg_GetPathType(CStr(_pPath)) == EPathType_File;
+			auto Encoding = EPerforceEncoding_UTF8; // Unix paths use the bytes verbatim
 #endif
-		}
-
-		// The parent of a directory as p4's ToParent takes it, the path itself at the top: separators ending the path are skipped
-		// first, so the parent of /Root/Workspace/ is /Root. Outside Windows only '/' separates, so a backslash stays in a name, and
-		// the top is /. On Windows both separators separate, and the top is a drive's root, like C:/, or a UNC share's, like
-		// //Server/Share/.
-		CStr fg_ParentDirectory(CStr const &_Path)
-		{
-#ifdef DPlatformFamily_Windows
-			auto fIsSeparator = [](ch8 _Character)
-				{
-					return _Character == '/' || _Character == '\\';
-				}
-			;
-
-			ch8 const *pPath = _Path.f_GetStr();
-			ch8 const *pEnd = pPath + _Path.f_GetLen();
-			ch8 const *pStart = pPath;
-			if (pEnd - pPath >= 2 && pPath[1] == ':')
-				pStart = pPath + 2;
-			else if (pEnd - pPath >= 2 && fIsSeparator(pPath[0]) && pPath[1] == pPath[0])
-			{
-				// Up to the separator after the share's name.
-				pStart = pPath + 2;
-				umint nSeparators = 0;
-				while (pStart != pEnd && !(fIsSeparator(*pStart) && ++nSeparators == 2))
-					++pStart;
-			}
-
-			if (pStart != pEnd && fIsSeparator(*pStart))
-				++pStart;
-
-			ch8 const *pLast = nullptr;
-			ch8 const *pBeforeLast = nullptr;
-			for (ch8 const *pCharacter = pStart; pCharacter != pEnd; ++pCharacter)
-			{
-				if (fIsSeparator(*pCharacter))
-				{
-					pBeforeLast = pLast;
-					pLast = pCharacter;
-				}
-			}
-
-			if (pLast && pLast + 1 == pEnd)
-				pLast = pBeforeLast;
-
-			return _Path.f_Left((pLast ? pLast : pStart) - pPath);
-#else
-			ch8 const *pPath = _Path.f_GetStr();
-			ch8 const *pStart = pPath + (_Path.f_StartsWith("/") ? 1 : 0);
-			ch8 const *pEnd = pPath + _Path.f_GetLen();
-			if (pEnd > pStart && pEnd[-1] == '/')
-				--pEnd;
-			while (pEnd > pStart && pEnd[-1] != '/')
-				--pEnd;
-			if (pEnd > pStart && pEnd[-1] == '/')
-				--pEnd;
-
-			return _Path.f_Left(pEnd - pPath);
-#endif
+			CStr Name;
+			return fg_OpenedPathType(_pPath, Encoding, Name) == EPathType_File;
 		}
 
 		// Join a config or ignore-file name as p4's SetLocal does. Leading `.` and `..` in a relative name are resolved
@@ -641,6 +599,42 @@ namespace NMib::NPerforce
 			}
 		}
 
+		CAnsiStr fg_ConfigFileBytes(CStr const &_Directory, EPerforceEncoding _Encoding)
+		{
+			return fg_LocalFileBytes(fg_EncodePerforceString(_Directory, _Encoding), gc_pConfigName);
+		}
+
+		// Visit encoded .p4config candidates from the working directory upward, nearest first. Stop when the callback
+		// returns false or at the config, filesystem or UNC share root.
+		template <typename tf_FOnConfigFile>
+		void fg_ForEachConfigFile(CStr const &_Directory, CStr const &_ConfigRoot, EPerforceEncoding _Encoding, tf_FOnConfigFile &&_fOnConfigFile)
+		{
+			for (CStr Directory = _Directory; Directory && fg_IsInConfigRoot(Directory, _ConfigRoot);)
+			{
+				if (!_fOnConfigFile(Directory, fg_ConfigFileBytes(Directory, _Encoding)))
+					break;
+
+				CStr Parent = fg_ParentDirectory(Directory);
+				if (Parent == Directory)
+					break;
+				Directory = Parent;
+			}
+		}
+
+		// Only a regular file within the spelled config root can supply settings.
+		bool fg_ConfigFileGivesSettings(CStr const &_ConfigFile, EPathType _Type, CStr const &_ConfigRoot)
+		{
+			return _ConfigFile && _Type == EPathType_File && fg_IsConfigFileInRoot(_ConfigFile, _ConfigRoot);
+		}
+
+		// Return the path opened by p4 if it is eligible to supply settings, otherwise empty.
+		CStr fg_SettingsConfigFile(CAnsiStr const &_ConfigFile, EPerforceEncoding _Encoding, CStr const &_ConfigRoot)
+		{
+			CStr ConfigFile;
+			EPathType Type = fg_OpenedPathType(_ConfigFile.f_GetStr(), _Encoding, ConfigFile);
+			return fg_ConfigFileGivesSettings(ConfigFile, Type, _ConfigRoot) ? ConfigFile : CStr();
+		}
+
 		// The charsets p4 selects with the settings (fg_PerforceCharsets), untranslated where p4 would stop.
 		CPerforceCharsets fg_SettingsCharsets(CPerforceIgnore::CSettings const &_Settings)
 		{
@@ -929,39 +923,72 @@ namespace NMib::NPerforce
 	CStr CPerforceIgnore::CSettings::f_GetConfigFile(CStr const &_Directory) const
 	{
 		EPerforceEncoding Encoding = fg_SettingsCharsets(*this).m_FileSystem;
-		TCVector<CStr> Names = fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(_Directory, Encoding), gc_pConfigName), Encoding);
-		for (auto &Name : Names)
-		{
-			if (fg_GetPathType(Name) != EPathType_Missing)
-				return Name;
-		}
-		return Names.f_IsEmpty() ? CStr() : Names[0];
+		CStr Name;
+		fg_OpenedPathType(fg_ConfigFileBytes(_Directory, Encoding).f_GetStr(), Encoding, Name);
+		return Name;
 	}
 
-	// Return the local .p4config if regular, and track enviro and .p4config candidates even if absent. Include the
-	// filename encoding used before charset translation. Track the paths directly so creating an unrelated file beside
-	// .p4config does not invalidate the settings.
+	// Return the local .p4config path if eligible to supply settings, otherwise empty.
+	CStr CPerforceIgnore::CSettings::f_GetSettingsConfigFile(CStr const &_Directory) const
+	{
+		if (!fg_IsInConfigRoot(_Directory, m_ConfigRoot))
+			return {};
+
+		EPerforceEncoding Encoding = fg_SettingsCharsets(*this).m_FileSystem;
+		return fg_SettingsConfigFile(fg_ConfigFileBytes(_Directory, Encoding), Encoding, m_ConfigRoot);
+	}
+
+	// Search from _Directory upward for an eligible .p4config. Return an empty path if none is found.
+	CStr CPerforceIgnore::CSettings::f_FindSettingsConfigDirectory(CStr const &_Directory) const
+	{
+		EPerforceEncoding Encoding = fg_SettingsCharsets(*this).m_FileSystem;
+		CStr Found;
+		fg_ForEachConfigFile
+			(
+				_Directory
+				, m_ConfigRoot
+				, Encoding
+				, [&](CStr const &_ConfigDirectory, CAnsiStr const &_ConfigFile)
+				{
+					if (!fg_SettingsConfigFile(_ConfigFile, Encoding, m_ConfigRoot))
+						return true;
+
+					Found = _ConfigDirectory;
+					return false;
+				}
+			)
+		;
+
+		return Found;
+	}
+
+	// Track the enviro path and all .p4config candidates up to the config root, including absent files and paths in the
+	// untranslated filename encoding. Track each candidate directly so unrelated changes to its directory do not
+	// invalidate the settings.
 	auto CPerforceIgnore::CSettings::f_GetSettingsFiles(CStr const &_Directory) const -> CSettingsFiles
 	{
 		CSettingsFiles Files;
 		if (m_EnviroFile)
 			fg_AddRuleFileDependencies(m_EnviroFile, Files.m_Dependencies);
 
-		if (CStr ConfigFile = f_GetConfigFile(_Directory); ConfigFile && fg_GetPathType(ConfigFile) == EPathType_File)
-			Files.m_ConfigFile = ConfigFile;
+		Files.m_ConfigFile = f_GetSettingsConfigFile(_Directory);
 
 		auto fAddConfigFiles = [&](EPerforceEncoding _Encoding)
 			{
-				for (CStr Directory = _Directory; Directory;)
-				{
-					for (auto &Name : fg_FileNames(fg_LocalFileBytes(fg_EncodePerforceString(Directory, _Encoding), gc_pConfigName), _Encoding))
-						Files.m_Dependencies[Name];
+				fg_ForEachConfigFile
+					(
+						_Directory
+						, m_ConfigRoot
+						, _Encoding
+						, [&](CStr const &_ConfigDirectory, CAnsiStr const &_ConfigFile)
+						{
+							for (auto &Name : fg_FileNames(_ConfigFile, _Encoding))
+								Files.m_Dependencies[Name];
 
-					CStr Parent = fg_ParentDirectory(Directory);
-					if (Parent == Directory)
-						break;
-					Directory = Parent;
-				}
+							return true;
+						}
+					)
+				;
 			}
 		;
 		fAddConfigFiles(fg_SettingsCharsets(*this).m_FileSystem);
@@ -1055,26 +1082,33 @@ namespace NMib::NPerforce
 		return {"P4IGNORE", "P4ENVIRO", "P4CHARSET", "P4COMMANDCHARSET", "P4PORT"};
 	}
 
+	// Resolve symlinks, `.` and `..` in order on Unix, so `..` after a symlink starts at its target. Return the
+	// original path on Windows or if resolution fails.
+	CStr CPerforceIgnore::fs_ResolveDirectory(CStr const &_Path)
+	{
+#ifdef DPlatformFamily_Windows
+		return _Path;
+#else
+		CStr Resolved;
+		CStr Failed;
+		TCSet<CStr> Dependencies;
+		if (!fg_ResolveDirectory(_Path, Resolved, Failed, Dependencies))
+			return _Path;
+
+		return Resolved;
+#endif
+	}
+
 	TCMap<CStr, CStr> CPerforceIgnore::fs_GetProcessEnvironment()
 	{
 		return TCMap<CStr, CStr>(fg_GetSys()->f_Environment());
 	}
 
-	// Accept only regular settings files. The API would block opening a FIFO without a writer. Interpret the supplied
-	// path in p4's filename encoding.
-	int CPerforceIgnore::fs_FilterSettingsFile(char const *_pPath, int _Charset)
+	// The API opens only regular files in p4's filename encoding, since opening a FIFO can block. Apply the lexical
+	// config boundary only to P4CONFIG files.
+	int CPerforceIgnore::fs_FilterSettingsFile(char const *_pPath, int _Charset, CStr const &_ConfigRoot)
 	{
-#ifdef DPlatformFamily_Windows
-		// Test the first existing spelling, even if it is not a regular file.
-		for (auto &Name : fg_FileNames(CAnsiStr(_pPath), fg_FileNameEncoding(_Charset)))
-		{
-			if (EPathType Type = fg_GetPathType(Name); Type != EPathType_Missing)
-				return Type == EPathType_File;
-		}
-		return 0;
-#else
-		return fg_GetPathType(CStr(_pPath)) == EPathType_File;
-#endif
+		return !fg_SettingsConfigFile(CAnsiStr(_pPath), fg_FileNameEncoding(_Charset), _ConfigRoot).f_IsEmpty();
 	}
 
 	// Whether a variable of the environment is the charset p4 learned for some port, P4_<port>_CHARSET, named as p4 looks it up.
@@ -1138,14 +1172,19 @@ namespace NMib::NPerforce
 	// Read settings in precedence order from the nearest .p4config files, _Environment, the enviro file, and the user
 	// and machine registry keys. An empty setting masks lower sources and counts as unset, except that empty registry
 	// text counts as set. P4ENVIRO comes from the environment or registry. $home and the default ignore names follow
-	// p4. P4CONFIG cannot override the .p4config filename.
+	// p4.
+	//
+	// Use .p4config regardless of P4CONFIG. Limit the search to the spelling of _ConfigRoot, following symlinks at
+	// eligible paths. A file above the project can supply a P4PORT that runs a command. If _Directory is outside the
+	// root, read no .p4config. An empty _ConfigRoot leaves the search unbounded.
 	//
 	// Look up filenames without regard to case on Windows and macOS, and environment and registry names without regard
 	// to case on Windows. Find the enviro file and charset settings before p4 applies translation. Read other values in
 	// the selected filename encoding and decode paths to UTF-8.
-	auto CPerforceIgnore::fs_GetSettings(CStr const &_Directory, TCMap<CStr, CStr> const &_Environment, CRegistrySettings const &_Registry) -> CSettings
+	auto CPerforceIgnore::fs_GetSettings(CStr const &_Directory, TCMap<CStr, CStr> const &_Environment, CRegistrySettings const &_Registry, CStr const &_ConfigRoot) -> CSettings
 	{
 		CSettings Settings;
+		Settings.m_ConfigRoot = _ConfigRoot;
 
 		TCMap<CStr, CStr> Environment;
 		for (auto iVariable = _Environment.f_GetIterator(); iVariable; ++iVariable)
@@ -1267,27 +1306,25 @@ namespace NMib::NPerforce
 				return Value ? fg_ValueBytes(*Value, _Encoding) : CAnsiStr();
 			}
 		;
-		// Read nearest first, stopping at the filesystem root or Windows UNC share root. For each directory, use the
-		// first filename candidate that exists in this encoding.
+		// Read the nearest config first, up to the config, filesystem or UNC share root. Use the first filename
+		// candidate that exists in this encoding.
 		auto fConfigSettings = [&](EPerforceEncoding _Encoding) -> TCMap<CStr, CAnsiStr>
 			{
 				TCMap<CStr, CAnsiStr> ConfigSettings;
-				for (CStr Directory = _Directory; Directory;)
-				{
-					CAnsiStr ConfigFile = fg_LocalFileBytes(fg_EncodePerforceString(Directory, _Encoding), gc_pConfigName);
-					for (auto &Name : fg_FileNames(ConfigFile, _Encoding))
-					{
-						if (fg_GetPathType(Name) == EPathType_Missing)
-							continue;
-						fg_ReadSettingsFile(Name, ConfigFile, ConfigSettings);
-						break;
-					}
+				fg_ForEachConfigFile
+					(
+						_Directory
+						, _ConfigRoot
+						, _Encoding
+						, [&](CStr const &_ConfigDirectory, CAnsiStr const &_ConfigFile)
+						{
+							if (CStr Name = fg_SettingsConfigFile(_ConfigFile, _Encoding, _ConfigRoot))
+								fg_ReadSettingsFile(Name, _ConfigFile, ConfigSettings);
 
-					CStr Parent = fg_ParentDirectory(Directory);
-					if (Parent == Directory)
-						break;
-					Directory = Parent;
-				}
+							return true;
+						}
+					)
+				;
 
 				return ConfigSettings;
 			}
