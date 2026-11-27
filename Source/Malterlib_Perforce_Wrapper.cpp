@@ -6510,6 +6510,50 @@ namespace NMib::NPerforce
 		return bRet;
 	}
 
+	// Open one file for writing or preserve an existing action that submits content. p4 edit can succeed while leaving
+	// a delete in place, so verify the actual open record. For an overlay, check the depot file the workspace opened.
+	// Set *o_pRefused if edit succeeded but the open action rejects writing or cannot be verified. An edit or
+	// connection failure leaves it false.
+	bool CPerforceClient::f_OpenForWrite(CStr const &_File, bool *o_pRefused)
+	{
+		if (o_pRefused)
+			*o_pRefused = false;
+
+		DCheckApi(CStr::CFormat("OpenForWrite({})") << _File);
+
+		if (!f_OpenForEdit(_File))
+			return false;
+
+		// A failed verification is a refusal because p4 edit already succeeded.
+		CFileStats Stats;
+		if (!f_OpenedFileStats(_File, Stats))
+		{
+			// fstat may warn instead of returning an open record for a file with no open action.
+			if (!mp_pClient->f_HasOnlyErrors({&MsgDm::ExOPENCLIENT, &MsgDm::ExFILE}))
+			{
+				if (o_pRefused)
+					*o_pRefused = true;
+				return false;
+			}
+
+			Stats = CFileStats();
+		}
+
+		if (Stats.m_Action.f_IsEmpty() || Stats.m_Action == "delete" || Stats.m_Action == "move/delete")
+		{
+			if (Stats.m_Action.f_IsEmpty())
+				mp_LastError = "p4 edit left '{}' unopened"_f << _File;
+			else
+				mp_LastError = "'{}' is opened for {}, which p4 edit leaves as it is"_f << _File << Stats.m_Action;
+			if (o_pRefused)
+				*o_pRefused = true;
+			fOnError();
+			return false;
+		}
+
+		return true;
+	}
+
 	bool CPerforceClient::f_FindHeadFiles(CStr const &_Pattern, TCVector<CFileRevision> &_Files)
 	{
 		DCheckApi(CStr::CFormat("FindHeadFiles({})") << _Pattern);
@@ -7152,6 +7196,11 @@ namespace NMib::NPerforce
 	void CPerforceClientThrow::f_TryOpenForEdit(CStr const &_File)
 	{
 		fp_Throw(mp_Client.f_TryOpenForEdit(_File));
+	}
+
+	void CPerforceClientThrow::f_OpenForWrite(CStr const &_File, bool *o_pRefused)
+	{
+		fp_Throw(mp_Client.f_OpenForWrite(_File, o_pRefused));
 	}
 
 	uint32 CPerforceClientThrow::f_CreateChangelist(CStr const &_Comment, TCVector<CStr> const &_Jobs, TCVector<CStr> const &_Files)
