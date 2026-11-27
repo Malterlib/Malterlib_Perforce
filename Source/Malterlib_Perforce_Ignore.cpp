@@ -1081,9 +1081,17 @@ namespace NMib::NPerforce
 				Environment[Name] = *iVariable;
 		}
 
-		// The home directory is without a separator ending it, as p4 has it.
+		// Strip the trailing separator as p4 does. On Windows, Enviro::GetHome uses the Windows directory when
+		// USERPROFILE is unset or empty.
 		auto *pHome = Environment.f_FindEqual(gc_pHomeVariable);
 		CStr Home = pHome ? *pHome : CStr();
+#ifdef DPlatformFamily_Windows
+		bool bHome = true;
+		if (Home.f_IsEmpty())
+			Home = fg_WindowsDirectory();
+#else
+		bool bHome = pHome != nullptr;
+#endif
 		if (Home.f_EndsWith("/") || Home.f_EndsWith("\\"))
 			Home = Home.f_Left(Home.f_GetLen() - 1);
 
@@ -1245,7 +1253,7 @@ namespace NMib::NPerforce
 
 		if (auto IgnoreNames = fGet(Encoding, &ConfigSettings, "P4IGNORE"))
 			Settings.m_IgnoreNames = fg_ResolveIgnoreNames(*IgnoreNames, _Directory, Encoding);
-		else if (pHome)
+		else if (bHome)
 			Settings.m_IgnoreNames = fs_ResolveIgnoreNames(".p4ignore;p4ignore.txt;{}/.p4ignore;{}/p4ignore.txt"_f << Home << Home, _Directory);
 		else
 			Settings.m_IgnoreNames = {".p4ignore", "p4ignore.txt"};

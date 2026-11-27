@@ -92,6 +92,25 @@ namespace NMib::NPerforce
 	}
 
 #ifdef DPlatformFamily_Windows
+	// p4 uses the Windows directory when USERPROFILE is unset. Return an empty path if the lookup fails.
+	NStr::CStr fg_WindowsDirectory()
+	{
+		UINT nLength = GetWindowsDirectoryW(nullptr, 0);
+		if (nLength == 0)
+			return {};
+
+		NStr::CWStr Directory;
+		auto *pDirectory = Directory.f_GetStr(nLength);
+		UINT nWritten = GetWindowsDirectoryW((wchar_t *)pDirectory, nLength);
+		if (nWritten == 0 || nWritten >= nLength)
+			return {};
+
+		Directory.f_SetAt(nWritten, 0);
+		Directory.f_TrimSize();
+
+		return NStr::CStr(Directory);
+	}
+
 	// Resolve `.` and `..` with GetFullPathNameW, which stops at a drive or UNC share root. Use Malterlib separators
 	// and lowercase the current drive when Windows supplies it. Preserve a drive letter explicit in _Path.
 	NStr::CStr fg_WindowsFullPath(NStr::CStr const &_Path)
