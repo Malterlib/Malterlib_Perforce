@@ -7580,6 +7580,25 @@ namespace NMib::NPerforce
 		return pClient;
 	}
 
+	// Return a logged-in client and the escaped file argument in its workspace spelling. Return null if no .p4config
+	// supplies a workspace.
+	auto CPerforceClientThrow::fs_GetFromP4ConfigForFile
+		(
+			CStr const &_Path
+			, TCMap<CStr, CStr> const &_Environment
+			, CPerforceIgnore::CRegistrySettings const &_Registry
+			, CStr const &_ConfigRoot
+			, CStr &o_FileName
+		)
+		-> NStorage::TCUniquePointer<CPerforceClientThrow>
+	{
+		auto pClient = fs_GetFromP4Config(_Path, _Environment, _Registry, _ConfigRoot);
+		if (pClient)
+			o_FileName = CPerforceRootSpelling::fs_Find(fg_ParentDirectory(_Path), pClient->f_GetClientRoot()).f_ServerFileName(_Path);
+
+		return pClient;
+	}
+
 	// Log o_Client in from the nearest directory at or above _Path with the config file named by its P4CONFIG setting.
 	bool CPerforceClientThrow::fs_GetFromP4Config(CStr const &_Path, CPerforceClientThrow &o_Client)
 	{

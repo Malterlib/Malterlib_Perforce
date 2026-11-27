@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "Malterlib_Perforce_FileNames.h"
+#include "Malterlib_Perforce_Ignore.h"
+#include "Malterlib_Perforce_Wrapper.h"
 
 #include <Mib/File/File>
 
@@ -432,6 +434,58 @@ namespace NMib::NPerforce
 		}
 #endif
 		return NStr::CAnsiStr(_String.f_GetStr(), _String.f_GetLen());
+	}
+
+	// p4 matches paths against the spelling in the client spec. Keep the project spelling if it already falls below
+	// that root. Otherwise match the workspace root by directory identity along the resolved path on Unix. Keep the
+	// original spelling if the project is outside the workspace so p4 can reject it.
+	CPerforceRootSpelling CPerforceRootSpelling::fs_Find(NStr::CStr const &_ProjectRoot, NStr::CStr const &_WorkspaceRoot)
+	{
+		CPerforceRootSpelling Spelling{.m_ProjectRoot = _ProjectRoot, .m_ServerRoot = _ProjectRoot};
+
+		NStr::CStr WorkspaceRoot = fg_MalterlibPath(_WorkspaceRoot);
+		if (WorkspaceRoot.f_IsEmpty() || fg_IsLexicallyIn(_ProjectRoot, WorkspaceRoot))
+			return Spelling;
+
+		NStr::CStr Relative;
+		NStr::CStr ResolvedRoot = CPerforceIgnore::fs_ResolveDirectory(_WorkspaceRoot);
+		if (!NFile::CFile::fs_FindAncestorByIdentity(CPerforceIgnore::fs_ResolveDirectory(_ProjectRoot), ResolvedRoot, Relative))
+			return Spelling;
+
+		Spelling.m_ServerRoot = NFile::CFile::fs_AppendPath(WorkspaceRoot, Relative);
+
+		return Spelling;
+	}
+
+	// Replace the project-root prefix with the workspace spelling.
+	NStr::CStr CPerforceRootSpelling::f_ServerPath(NStr::CStr const &_ProjectPath) const
+	{
+		NStr::CStr Relative;
+		if (m_ServerRoot == m_ProjectRoot || !fg_IsLexicallyIn(_ProjectPath, m_ProjectRoot, Relative))
+			return _ProjectPath;
+
+		return NFile::CFile::fs_AppendPath(m_ServerRoot, Relative);
+	}
+
+	// Replace the workspace-root prefix with the project spelling.
+	NStr::CStr CPerforceRootSpelling::f_ProjectPath(NStr::CStr const &_ServerPath) const
+	{
+		NStr::CStr Relative;
+		if (m_ServerRoot == m_ProjectRoot || !fg_IsLexicallyIn(_ServerPath, m_ServerRoot, Relative))
+			return _ServerPath;
+
+		return NFile::CFile::fs_AppendPath(m_ProjectRoot, Relative);
+	}
+
+	// Spell the path as the workspace does and escape p4 metacharacters in the file argument. Throw for `...` because
+	// p4 cannot escape the recursive wildcard.
+	NStr::CStr CPerforceRootSpelling::f_ServerFileName(NStr::CStr const &_ProjectPath) const
+	{
+		NStr::CStr ServerPath = f_ServerPath(_ProjectPath);
+		if (ServerPath.f_Find("...") >= 0)
+			DMibError(NStr::CStr::CFormat("'{}' holds '...', which p4 reads as a wildcard in any file name") << _ProjectPath);
+
+		return CPerforceClient::fs_EscapeFileName(ServerPath);
 	}
 }
 
