@@ -34,7 +34,24 @@ namespace NMib::NPerforce
 {
 	struct CPerforceClient::CP4Client : public ClientUser, public KeepAlive
 	{
+		struct CField
+		{
+			CStr m_Name;
+			CStr m_Value;
+		};
+
+		// OutputStat records and HandleError diagnostics in API order. A warning for an argument occupies that
+		// argument's slot.
+		struct COrderedEntry
+		{
+			TCVector<CField> m_Fields;
+			TCVector<int> m_ErrorCodes; // ErrorId::UniqueCode values for a diagnostic
+			bool m_bError = false;
+		};
+
 		CP4Client(CPerforceClient *_pClient);
+
+		static TCVector<COrderedEntry> fs_RunOrdered(CPerforceClient &_Client, char const *_pFunc, TCVector<CStr> const &_Arguments);
 
 		virtual int IsAlive() override;
 
@@ -69,23 +86,38 @@ namespace NMib::NPerforce
 
 		CStr m_OutputText;
 		CStr m_OutputTextRaw;
-		CByteVector *m_pOutputBytes = nullptr;          // Borrowed output buffer for one command, including NUL bytes. Null between commands
-		TCFunction<void (CFileDiff &&_Diff)> m_fOnDiff; // Receives the result of each workspace comparison from the API's built-in diff
+		CByteVector *m_pOutputBytes = nullptr;                // Borrowed output buffer for one command, including NUL bytes. Null between commands
+		TCFunction<void (CFileDiff &&_Diff)> m_fOnDiff;       // Receives the result of each workspace comparison from the API's built-in diff
 		TCVector<CStr> m_Infos;
 		TCFunction<void (CStr const &_Info)> m_fOnInfo;
 		TCFunction<void (CStr const &_Text)> m_fOnText;
 		bool m_bError;
 		CStr m_LastError;
-		TCVector<int> m_ErrorCodes;                     // The unique codes (ErrorId::UniqueCode) of the errors and warnings, which P4LANGUAGE doesn't translate
-		bool m_bErrorWithoutCode = false;               // An error given as text alone, without the codes
-		bool m_bHandlingError = false;                  // Within HandleError, whose text OutputError gets
+		TCVector<int> m_ErrorCodes;                           // The unique codes (ErrorId::UniqueCode) of the errors and warnings, which P4LANGUAGE doesn't translate
+		bool m_bErrorWithoutCode = false;                     // An error given as text alone, without the codes
+		bool m_bHandlingError = false;                        // Within HandleError, whose text OutputError gets
 		TCFunction<CStr (CStr const &_Prompt, Error *_pError)> m_fOnPrompt;
 		CStr m_PromtOverride;
+		TCVector<COrderedEntry> *m_pOrderedEntries = nullptr; // Borrowed output buffer for one command's ordered records and diagnostics, null between commands
 	};
 
 	CPerforceClient::CP4Client::CP4Client(CPerforceClient *_pClient)
 	{
 		m_pClient = _pClient;
+	}
+
+	auto CPerforceClient::CP4Client::fs_RunOrdered(CPerforceClient &_Client, char const *_pFunc, TCVector<CStr> const &_Arguments) -> TCVector<COrderedEntry>
+	{
+		TCVector<COrderedEntry> Entries;
+		_Client.mp_pClient->m_pOrderedEntries = &Entries;
+		auto StopOrdered = g_OnScopeExit / [&]
+			{
+				_Client.mp_pClient->m_pOrderedEntries = nullptr;
+			}
+		;
+		_Client.fp_Run(_pFunc, _Arguments);
+
+		return Entries;
 	}
 
 	int CPerforceClient::CP4Client::IsAlive()
@@ -131,14 +163,25 @@ namespace NMib::NPerforce
 		// DConOut("P4: InputData" DNewLine, 0);
 	}
 
-	// The codes of the error are kept, as its text is in the server's language.
+	// Use error codes because the server can localize diagnostic text. Warnings arrive through Message as well.
 	void CPerforceClient::CP4Client::HandleError(Error *_pError)
 	{
+		COrderedEntry *pEntry = nullptr;
+		if (m_pOrderedEntries && _pError->GetSeverity() >= E_WARN)
+		{
+			pEntry = &m_pOrderedEntries->f_Insert();
+			pEntry->m_bError = true;
+		}
+
 		int nIds = _pError->GetErrorCount();
 		if (nIds == 0)
 			m_bErrorWithoutCode = true;
 		for (int iId = 0; iId < nIds; ++iId)
+		{
 			m_ErrorCodes.f_Insert(_pError->GetId(iId)->UniqueCode());
+			if (pEntry)
+				pEntry->m_ErrorCodes.f_Insert(_pError->GetId(iId)->UniqueCode());
+		}
 
 		m_bHandlingError = true;
 		ClientUser::HandleError(_pError);
@@ -243,10 +286,22 @@ namespace NMib::NPerforce
 		// return ClientUser::OutputBinary( _pData, _Length );
 	}
 
+	// Skip func and specFormatted because they are protocol metadata.
 	void CPerforceClient::CP4Client::OutputStat(StrDict *_pVariables)
 	{
-		// DConOut("P4: OutputStat" DNewLine, 0);
-		return ClientUser::OutputStat(_pVariables);
+		if (!m_pOrderedEntries)
+			return ClientUser::OutputStat(_pVariables);
+
+		auto &Entry = m_pOrderedEntries->f_Insert();
+		StrRef Name;
+		StrRef Value;
+		for (int iVariable = 0; _pVariables->GetVar(iVariable, Name, Value); ++iVariable)
+		{
+			if (Name == "func" || Name == "specFormatted")
+				continue;
+
+			Entry.m_Fields.f_Insert({m_pClient->f_DecodeStr(CStr(Name.Text(), Name.Length())), m_pClient->f_DecodeStr(CStr(Value.Text(), Value.Length()))});
+		}
 	}
 
 	void CPerforceClient::CP4Client::Prompt(StrPtr const &_Message, StrBuf &o_Response, int _NoEcho, Error *_pError)
@@ -3780,6 +3835,117 @@ namespace NMib::NPerforce
 		return true;
 	}
 
+	// Return types in request order. Each request must be a depot path with one selector: #<number>, #have, #head or
+	// #none. Reject wildcards, ranges and other selectors before running fstat because each argument must produce one
+	// record or warning. Use an empty type for an absent revision. #none and #0 need no query.
+	bool CPerforceClient::f_GetRevisionTypes(TCVector<CStr> const &_Revisions, TCVector<CStr> &o_Types)
+	{
+		DCheckApi("GetRevisionTypes");
+
+		o_Types.f_Clear();
+		o_Types.f_SetLen(_Revisions.f_GetLen());
+
+		TCVector<CStr> Arguments = {"-T", "depotFile,headType"};
+		TCVector<umint> Asked; // Map fstat argument positions to input positions
+		TCVector<bool> AskedHaves; // Whether the corresponding fstat argument uses #have
+		TCVector<CStr> AskedFiles; // Unescaped depot path for each fstat argument
+		for (umint iRevision = 0; iRevision < _Revisions.f_GetLen(); ++iRevision)
+		{
+			auto const &Revision = _Revisions[iRevision];
+			CStr Specifier = Revision;
+			CStr Path = NStr::fg_GetStrSepNoTrim(Specifier, "#");
+			bool bOneFile = Path.f_StartsWith("//") && Path.f_FindChar('*') < 0 && Path.f_Find("...") < 0 && Path.f_Find("%%") < 0 && Path.f_FindChar('@') < 0;
+			// Bound the revision to the server's integer range. For example, p4d can interpret #4294967297 as #1.
+			bool bNumber = Specifier.f_IsNumeric();
+			uint64 Number = bNumber && Specifier.f_GetLen() <= 10 ? Specifier.f_ToInt(uint64(0)) : TCLimitsInt<uint64>::mc_Max;
+			bool bOneRevision = (bNumber && Number <= uint64(TCLimitsInt<int32>::mc_Max)) || Specifier == "have" || Specifier == "head" || Specifier == "none";
+			if (!bOneFile || !bOneRevision)
+			{
+				mp_LastError = "'{}' is not a depot file without wildcards with #<number>, #have, #head or #none"_f << Revision;
+				fOnError();
+				return false;
+			}
+
+			if (Specifier == "none" || (bNumber && Number == 0))
+				continue;
+
+			Arguments.f_Insert(Revision);
+			Asked.f_Insert(iRevision);
+			AskedHaves.f_Insert(Specifier == "have");
+			AskedFiles.f_Insert(fs_UnescapeFileName(Path));
+		}
+
+		if (Asked.f_IsEmpty())
+			return true;
+
+		auto Entries = CP4Client::fs_RunOrdered(*this, "fstat", Arguments);
+
+		// A disconnect can truncate the ordered output. Its error has no codes.
+		if (mp_pClient->m_bError && (mp_pAPI->Dropped() || mp_pClient->m_bErrorWithoutCode))
+		{
+			fOnError();
+			return false;
+		}
+
+		bool bIgnoreCase = mp_pAPI->GetProtocol("nocase") != nullptr;
+
+		// If the counts differ, records cannot be matched safely to requests.
+		if (Entries.f_GetLen() != Asked.f_GetLen())
+		{
+			mp_LastError = "p4 fstat gave {} records and warnings for {} revisions"_f << Entries.f_GetLen() << Asked.f_GetLen();
+			fOnError();
+			return false;
+		}
+
+		// Missing revisions leave their slot empty, including #have outside the client view. Any other diagnostic fails
+		// the query.
+		for (umint iAsked = 0; iAsked < Asked.f_GetLen(); ++iAsked)
+		{
+			auto const &Entry = Entries[iAsked];
+			for (int Code : Entry.m_ErrorCodes)
+			{
+				bool bMissing = Code == MsgDm::ExFILE.UniqueCode() || Code == MsgDm::ExATREVISION.UniqueCode();
+				bool bNotHad = AskedHaves[iAsked] && (Code == MsgDm::ExHAVE.UniqueCode() || Code == MsgDm::ExATHAVE.UniqueCode() || Code == MsgDm::ExVIEW.UniqueCode());
+				if (!bMissing && !bNotHad)
+				{
+					fOnError();
+					return false;
+				}
+			}
+
+			if (Entry.m_bError && Entry.m_ErrorCodes.f_IsEmpty())
+			{
+				fOnError();
+				return false;
+			}
+
+			if (Entry.m_bError)
+				continue;
+
+			// Validate that the record names the requested depot file. A case-insensitive server may return the stored
+			// spelling in a different case.
+			CStr const *pDepotFile = nullptr;
+			for (auto const &Field : Entry.m_Fields)
+			{
+				if (Field.m_Name == "depotFile")
+					pDepotFile = &Field.m_Value;
+				else if (Field.m_Name == "headType")
+					o_Types[Asked[iAsked]] = Field.m_Value;
+			}
+
+			CStr DepotFile = pDepotFile ? fs_UnescapeFileName(*pDepotFile) : CStr();
+			bool bSame = bIgnoreCase ? DepotFile.f_CmpNoCase(AskedFiles[iAsked]) == 0 : DepotFile == AskedFiles[iAsked];
+			if (!bSame)
+			{
+				mp_LastError = "p4 fstat gave a record of '{}' for '{}'"_f << DepotFile << _Revisions[Asked[iAsked]];
+				fOnError();
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	bool CPerforceClient::fp_FileStats(TCVector<CStr> const &_Options, CStr const &_File, CFileStats &_Stats)
 	{
 		// Clear fields absent from this fstat response, even when the caller reuses the result.
@@ -7186,6 +7352,13 @@ namespace NMib::NPerforce
 		CPerforceClient::CFileStats Ret;
 		fp_Throw(mp_Client.f_HaveFileStats(_File, Ret));
 		return Ret;
+	}
+
+	TCVector<CStr> CPerforceClientThrow::f_GetRevisionTypes(TCVector<CStr> const &_Revisions)
+	{
+		TCVector<CStr> Types;
+		fp_Throw(mp_Client.f_GetRevisionTypes(_Revisions, Types));
+		return Types;
 	}
 
 	void CPerforceClientThrow::f_CreateStreamClient
