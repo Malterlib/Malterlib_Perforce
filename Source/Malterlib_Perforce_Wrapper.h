@@ -220,6 +220,8 @@ namespace NMib::NPerforce
 		struct CFileDiff
 		{
 			CStr m_File;                                                       // Workspace file for p4 diff, or the second depot file and revision for p4 diff2
+			CStr m_DepotFile;                                                  // Depot file compared by p4 diff, empty if no matching record was sent
+			uint32 m_Revision = 0;                                             // Revision of m_DepotFile compared by p4 diff, or zero if unknown
 			CStr m_Status;                                                     // p4 diff2 status: identical, content, types, left only or right only
 			CStr m_Type1;                                                      // First revision's file type in p4 diff2, empty if absent
 			CStr m_Type2;                                                      // Second revision's file type in p4 diff2, empty if absent

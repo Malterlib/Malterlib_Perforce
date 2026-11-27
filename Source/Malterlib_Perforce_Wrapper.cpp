@@ -99,6 +99,9 @@ namespace NMib::NPerforce
 		TCFunction<CStr (CStr const &_Prompt, Error *_pError)> m_fOnPrompt;
 		CStr m_PromtOverride;
 		TCVector<COrderedEntry> *m_pOrderedEntries = nullptr; // Borrowed output buffer for one command's ordered records and diagnostics, null between commands
+		CStr m_DiffClientFile;                                // Workspace path in the most recent tagged p4 diff record
+		CStr m_DiffDepotFile;                                 // Depot path from the same tagged record
+		uint32 m_DiffRevision = 0;
 	};
 
 	CPerforceClient::CP4Client::CP4Client(CPerforceClient *_pClient)
@@ -289,6 +292,16 @@ namespace NMib::NPerforce
 	// Skip func and specFormatted because they are protocol metadata.
 	void CPerforceClient::CP4Client::OutputStat(StrDict *_pVariables)
 	{
+		if (m_fOnDiff)
+		{
+			StrPtr *pClientFile = _pVariables->GetVar("clientFile");
+			StrPtr *pDepotFile = _pVariables->GetVar("depotFile");
+			StrPtr *pRevision = _pVariables->GetVar("rev");
+			m_DiffClientFile = pClientFile ? m_pClient->f_DecodeStr(CStr(pClientFile->Text(), pClientFile->Length())) : CStr();
+			m_DiffDepotFile = pDepotFile ? m_pClient->f_DecodeStr(CStr(pDepotFile->Text(), pDepotFile->Length())) : CStr();
+			m_DiffRevision = pRevision ? CStr(pRevision->Text(), pRevision->Length()).f_ToInt(uint32(0)) : 0;
+		}
+
 		if (!m_pOrderedEntries)
 			return ClientUser::OutputStat(_pVariables);
 
@@ -375,6 +388,24 @@ namespace NMib::NPerforce
 
 		CFileDiff Diff;
 		Diff.m_File = fg_DecodePerforceString(CAnsiStr(_pFile2->Name()), fg_FileNameEncoding(m_pClient->mp_FileNamesCharset));
+
+		// Use a tagged record only for the workspace file it names. On Windows compare without regard to case and
+		// normalize separators. Preserve whitespace and literal Unix backslashes.
+		CStr RecordFile = fg_MalterlibPath(m_DiffClientFile);
+		CStr DiffFile = fg_MalterlibPath(Diff.m_File);
+#ifdef DPlatformFamily_Windows
+		bool bRecordOfFile = RecordFile && RecordFile.f_CmpNoCase(DiffFile) == 0;
+#else
+		bool bRecordOfFile = RecordFile && RecordFile == DiffFile;
+#endif
+		if (bRecordOfFile)
+		{
+			Diff.m_DepotFile = fg_Move(m_DiffDepotFile);
+			Diff.m_Revision = m_DiffRevision;
+		}
+		m_DiffClientFile.f_Clear();
+		m_DiffDepotFile.f_Clear();
+		m_DiffRevision = 0;
 		if (!_pFile1->IsTextual() || !_pFile2->IsTextual())
 		{
 			Diff.m_bBinary = true;
@@ -5673,8 +5704,9 @@ namespace NMib::NPerforce
 		return true;
 	}
 
-	// Return one result per file p4 diff compares, including identical files. p4 uses the source of a move and the base
-	// revision of a pending same-file content resolve.
+	// Return one result per file p4 diff compares, including identical files. p4 can compare a move against its source
+	// or a pending same-file resolve against its base. The tagged record supplies the actual depot file and revision,
+	// which are absent if p4 sends no matching record. Untagged sessions fail.
 	bool CPerforceClient::f_DiffOpenedFiles(TCVector<CStr> const &_Files, TCVector<CFileDiff> &o_Diffs)
 	{
 		DCheckApi("DiffOpenedFiles");
@@ -5683,6 +5715,16 @@ namespace NMib::NPerforce
 		if (_Files.f_IsEmpty())
 			return true;
 
+		if (mp_ConnectionInfo.m_bDisableTagging)
+		{
+			mp_LastError = "Diffing the opened files needs a session with tagged output";
+			fOnError();
+			return false;
+		}
+
+		mp_pClient->m_DiffClientFile.f_Clear();
+		mp_pClient->m_DiffDepotFile.f_Clear();
+		mp_pClient->m_DiffRevision = 0;
 		mp_pClient->m_fOnDiff = [&](CFileDiff &&_Diff)
 			{
 				o_Diffs.f_Insert(fg_Move(_Diff));
