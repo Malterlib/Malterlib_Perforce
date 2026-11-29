@@ -162,10 +162,12 @@ namespace NMib::NPerforce
 			;
 		}
 
+		// The ports stay below the default ephemeral ports of Linux (from 32768), macOS and Windows (from 49152): the server is restarted
+		// on its port, which a connection of another process could take while the server is stopped
 		bool bStarted = false;
 		for (umint iAttempt = 0; iAttempt < 20 && !bStarted; ++iAttempt)
 		{
-			mp_Port = "127.0.0.1:{}"_f << (20000 + ((Hash + uint32(iAttempt) * 733) % 40000));
+			mp_Port = "127.0.0.1:{}"_f << (20000 + ((Hash + uint32(iAttempt) * 733) % 12768));
 			bStarted = co_await fp_LaunchServer(mp_Port);
 		}
 
