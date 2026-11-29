@@ -161,10 +161,12 @@ namespace NMib::NPerforce
 			;
 		}
 
+		// Stay below the default ephemeral ranges so an outgoing connection cannot take the port while p4d is stopped
+		// for a restart.
 		bool bStarted = false;
 		for (umint iAttempt = 0; iAttempt < 20 && !bStarted; ++iAttempt)
 		{
-			mp_Port = "127.0.0.1:{}"_f << (20000 + ((Hash + uint32(iAttempt) * 733) % 40000));
+			mp_Port = "127.0.0.1:{}"_f << (20000 + ((Hash + uint32(iAttempt) * 733) % 12768));
 			bStarted = co_await fp_LaunchServer(mp_Port);
 		}
 
