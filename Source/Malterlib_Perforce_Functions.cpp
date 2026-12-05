@@ -124,12 +124,13 @@ CStr CPerforceFunctions::f_GetCurrentStream() const
 
 CPerforceFunctions::CStrippedRoot CPerforceFunctions::f_GetStrippedRoot()
 {
+	CStr Workspace = m_pClient->f_GetActiveClient();
 	CStr CurrentHost;
 	CStr CurrentRoot;
 	CStr CurrentStream;
 	m_pClient->f_GetClient
 		(
-			m_pClient->f_GetClient()
+			Workspace
 			, [&](CStr const &_Key, CStr const &_Value)
 			{
 				if (_Key == "Host")
@@ -143,11 +144,11 @@ CPerforceFunctions::CStrippedRoot CPerforceFunctions::f_GetStrippedRoot()
 	;
 
 	if (CurrentHost.f_IsEmpty())
-		DError(fg_Format("Failed to find host in old workspace: {}", m_pClient->f_GetClient()));
+		DError(fg_Format("Failed to find host in old workspace: {}", Workspace));
 	if (CurrentRoot.f_IsEmpty())
-		DError(fg_Format("Failed to find root in old workspace: {}", m_pClient->f_GetClient()));
+		DError(fg_Format("Failed to find root in old workspace: {}", Workspace));
 	if (CurrentStream.f_IsEmpty())
-		DError(fg_Format("Failed to find stream in old workspace: {}", m_pClient->f_GetClient()));
+		DError(fg_Format("Failed to find stream in old workspace: {}", Workspace));
 
 	CPerforceClient::CStream StreamInfo = m_pClient->f_GetStream(CurrentStream);
 	if (fs_UsesParentStreamPath(StreamInfo))
@@ -252,15 +253,15 @@ CStr CPerforceFunctions::f_GetFullRoot(CStr const &_Stream, CStrippedRoot const 
 	if (fs_UsesParentStreamPath(StreamInfo))
 		StreamInfo = m_pClient->f_GetStream(StreamInfo.m_Parent);
 
-	return fs_GetFullRoot(m_pClient->f_GetClient(), _StrippedRoot, "/" + fs_GetDepot(_Stream) + "/" + StreamInfo.m_Name);
+	return fs_GetFullRoot(m_pClient->f_GetActiveClient(), _StrippedRoot, "/" + fs_GetDepot(_Stream) + "/" + StreamInfo.m_Name);
 }
 
 CStr CPerforceFunctions::f_GetClientForStream(CStr const &_Stream, CSwitchResult &o_OldStream, bool _bQuiet)
 {
 	for (int iAttempt = 0; iAttempt < 2; ++iAttempt)
 	{
-		CStr CurrentHost = m_pClient->f_GetHost();
-		CStr CurrentUser = m_pClient->f_GetUser();
+		CStr CurrentHost = m_pClient->f_GetActiveHost();
+		CStr CurrentUser = m_pClient->f_GetActiveUser();
 
 		TCSet<CStr> MatchedClients;
 		m_pClient->f_GetClients
@@ -315,9 +316,10 @@ void CPerforceFunctions::fs_InitializeStream(CStr const &_Stream, CPerforceFunct
 	auto &pClient = _Functions.f_GetClientPtr();
 	CStr StreamName = _Stream;
 
-	CStr P4Port = pClient->f_GetServer();
-	CStr P4User = pClient->f_GetUser();
-	CStr P4Client = pClient->f_GetClient();
+	CStr P4Port = pClient->f_GetActiveServer();
+	CStr P4User = pClient->f_GetActiveUser();
+	CStr P4Client = pClient->f_GetActiveClient();
+	CStr P4Host = pClient->f_GetActiveHost();
 
 	CPerforceFunctions &Functions = _Functions;
 
@@ -459,6 +461,7 @@ void CPerforceFunctions::fs_InitializeStream(CStr const &_Stream, CPerforceFunct
 			ConnectionInfo.m_Server = P4Port;
 			ConnectionInfo.m_User = P4User;
 			ConnectionInfo.m_Client = Client;
+			ConnectionInfo.m_Host = P4Host;
 
 			pClient = fg_Construct(ConnectionInfo);
 			pClient->f_Login(CStr());
@@ -542,6 +545,7 @@ void CPerforceFunctions::fs_InitializeStream(CStr const &_Stream, CPerforceFunct
 		ConnectionInfo.m_Server = P4Port;
 		ConnectionInfo.m_User = P4User;
 		ConnectionInfo.m_Client = Client;
+		ConnectionInfo.m_Host = P4Host;
 
 		pClient = fg_Construct(ConnectionInfo);
 		pClient->f_Login(CStr());
@@ -551,14 +555,6 @@ void CPerforceFunctions::fs_InitializeStream(CStr const &_Stream, CPerforceFunct
 			Charset = "utf8";
 		else
 			Charset = "";
-
-		CStr P4Config = pClient->f_GetEnvVar("P4CONFIG");
-
-		if (P4Config != ".p4config")
-		{
-			DConOut("Setting P4CONFIG to .p4config{\n}", 0);
-			pClient->f_SetEnvVar("P4CONFIG", ".p4config");
-		}
 
 		CStr ConfigFile;
 		try
@@ -599,9 +595,10 @@ CPerforceFunctions::CSwitchResult CPerforceFunctions::fs_SwitchStream(CPerforceF
 	CStr StreamName = _StreamName;
 	auto &pClient = _Functions.f_GetClientPtr();
 
-	CStr P4Port = pClient->f_GetServer();
-	CStr P4Client = pClient->f_GetClient();
-	CStr P4User = pClient->f_GetUser();
+	CStr P4Port = pClient->f_GetActiveServer();
+	CStr P4Client = pClient->f_GetActiveClient();
+	CStr P4User = pClient->f_GetActiveUser();
+	CStr P4Host = pClient->f_GetActiveHost();
 
 	CStr CurrentHost;
 	CStr CurrentRoot;
@@ -621,7 +618,7 @@ CPerforceFunctions::CSwitchResult CPerforceFunctions::fs_SwitchStream(CPerforceF
 	if (CurrentHost.f_IsEmpty())
 		DError(fg_Format("Failed to find host in old workspace: {}", P4Client));
 	if (CurrentRoot.f_IsEmpty())
-		DError(fg_Format("Failed to find root in old workspace: {}", CurrentRoot));
+		DError(fg_Format("Failed to find root in old workspace: {}", P4Client));
 
 	CPerforceClient::CStream Stream = _Functions.f_GetStreamCached(StreamName);
 
@@ -747,6 +744,7 @@ CPerforceFunctions::CSwitchResult CPerforceFunctions::fs_SwitchStream(CPerforceF
 		ConnectionInfo.m_Server = P4Port;
 		ConnectionInfo.m_User = P4User;
 		ConnectionInfo.m_Client = Client;
+		ConnectionInfo.m_Host = P4Host;
 
 		pClient = fg_Construct(ConnectionInfo);
 		pClient->f_Login(CStr());
@@ -755,7 +753,15 @@ CPerforceFunctions::CSwitchResult CPerforceFunctions::fs_SwitchStream(CPerforceF
 		Stopwatch.f_Start();
 		fp64 NextUpdate = Stopwatch.f_GetTime() + 0.5;
 
-		CBlockingStdInReader StdInReader;
+		// The sync only needs standard input to accept cancellation commands.
+		TCUniquePointer<CBlockingStdInReader> pStdInReader;
+		try
+		{
+			pStdInReader = fg_Construct();
+		}
+		catch (CException const &)
+		{
+		}
 
 		DConOut("Syncing workspace to new stream{\n}", 0);
 		pClient->f_Sync
@@ -775,8 +781,19 @@ CPerforceFunctions::CSwitchResult CPerforceFunctions::fs_SwitchStream(CPerforceF
 						NextUpdate = Now + 5.0;
 					}
 
-					// Abort
-					CStr Data = StdInReader.f_TryReadLine();
+					if (!pStdInReader)
+						return true;
+
+					CStr Data;
+					try
+					{
+						Data = pStdInReader->f_TryReadLine();
+					}
+					catch (CException const &)
+					{
+						pStdInReader.f_Clear();
+					}
+
 					if (Data.f_CmpNoCase("a") == 0 || Data.f_CmpNoCase("abort") == 0)
 						return false;
 
