@@ -1354,7 +1354,7 @@ namespace NMib::NPerforce
 		Spec += "\n";
 		CStr Owner = _Client.m_Owner;
 		if (Owner.f_IsEmpty())
-			Owner = mp_ConnectionInfo.m_User;
+			Owner = f_GetActiveUser();
 		if (!Owner.f_IsEmpty())
 		{
 			Spec += CStr::CFormat("Owner:	{}\n") << Owner;
@@ -1519,7 +1519,7 @@ namespace NMib::NPerforce
 		CStr DepotSpec;
 		DepotSpec += CStr::CFormat("Depot:	{}\n") << _Name;
 		DepotSpec += "\n";
-		CStr Owner = mp_ConnectionInfo.m_User;
+		CStr Owner = f_GetActiveUser();
 		if (!Owner.f_IsEmpty())
 		{
 			DepotSpec += CStr::CFormat("Owner:	{}\n") << Owner;
@@ -4326,7 +4326,7 @@ namespace NMib::NPerforce
 		StreamSpec += "\n";
 		CStr Owner = _Stream.m_Owner;
 		if (Owner.f_IsEmpty())
-			Owner = mp_ConnectionInfo.m_User;
+			Owner = f_GetActiveUser();
 		StreamSpec += CStr::CFormat("Owner:	{}\n") << Owner;
 		StreamSpec += "\n";
 		if (!_Stream.m_Description.f_IsEmpty())
@@ -4937,8 +4937,7 @@ namespace NMib::NPerforce
 				}
 				if (!mp_ConnectionInfo.m_Host.f_IsEmpty())
 					ClientData += CStr::CFormat("Host:\t{}\r\n\r\n") << mp_ConnectionInfo.m_Host;
-				if (!mp_ConnectionInfo.m_User.f_IsEmpty())
-					ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << mp_ConnectionInfo.m_User;
+				ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << f_GetActiveUser();
 
 				if (_pOptions)
 				{
@@ -5136,7 +5135,7 @@ namespace NMib::NPerforce
 		fg_AppendFormat(Contents, "{\n}");
 		if (!_BranchSpec.m_Owner.f_IsEmpty())
 		{
-			fg_AppendFormat(Contents, "Owner:  Erik_Olofsson{\n}", _BranchSpec.m_Owner);
+			fg_AppendFormat(Contents, "Owner:\t{}{\n}", _BranchSpec.m_Owner);
 			fg_AppendFormat(Contents, "{\n}");
 		}
 		if (!_BranchSpec.m_Description.f_IsEmpty())
@@ -5246,8 +5245,7 @@ namespace NMib::NPerforce
 				}
 				if (!mp_ConnectionInfo.m_Host.f_IsEmpty())
 					ClientData += CStr::CFormat("Host:\t{}\r\n\r\n") << mp_ConnectionInfo.m_Host;
-				if (!mp_ConnectionInfo.m_User.f_IsEmpty())
-					ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << mp_ConnectionInfo.m_User;
+				ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << f_GetActiveUser();
 			}
 			else if (Command == "Update")
 				;
@@ -5348,8 +5346,7 @@ namespace NMib::NPerforce
 				}
 				if (!mp_ConnectionInfo.m_Host.f_IsEmpty())
 					ClientData += CStr::CFormat("Host:\t{}\r\n\r\n") << mp_ConnectionInfo.m_Host;
-				if (!mp_ConnectionInfo.m_User.f_IsEmpty())
-					ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << mp_ConnectionInfo.m_User;
+				ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << f_GetActiveUser();
 				if (_pOptions)
 				{
 					ClientData += "Options:";
@@ -5464,8 +5461,7 @@ namespace NMib::NPerforce
 				}
 				if (!mp_ConnectionInfo.m_Host.f_IsEmpty())
 					ClientData += CStr::CFormat("Host:\t{}\r\n\r\n") << mp_ConnectionInfo.m_Host;
-				if (!mp_ConnectionInfo.m_User.f_IsEmpty())
-					ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << mp_ConnectionInfo.m_User;
+				ClientData += CStr::CFormat("Owner:\t{}\r\n\r\n") << f_GetActiveUser();
 			}
 			else if (Command == "Update")
 				;
