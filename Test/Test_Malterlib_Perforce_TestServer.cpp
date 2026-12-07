@@ -38,6 +38,20 @@ namespace
 {
 	NAtomic::TCAtomic<uint32> g_AmbientRun = 0; // Numbers the runs of the ambient special files test in this process
 
+	TCFuture<bool> fg_InfoOnBlockingActor(CPerforceClient::CConnectionInfo _Connection)
+	{
+		auto BlockingActorCheckout = fg_BlockingActor();
+		co_return co_await
+			(
+				g_Dispatch(BlockingActorCheckout) / [_Connection]() -> bool
+				{
+					CPerforceClient Client(_Connection);
+					return Client.f_Info();
+				}
+			)
+		;
+	}
+
 	struct CTestServer_Tests : public NMib::NTest::CTest
 	{
 		void f_DoTests();
@@ -638,6 +652,24 @@ namespace
 				DMibExpect(FirstOverlapping, >, SecondChangelist);
 				DMibExpect(SecondOverlapping, >, SecondChangelist);
 				DMibExpect(FirstOverlapping, !=, SecondOverlapping);
+			}
+
+			{
+				// The first command of each client reads the process locale, here on many threads at once.
+				DMibTestPath("ConcurrentClients");
+				auto Connection = co_await Server(&CPerforceTestServer::f_GetConnectionInfo, CStr());
+
+				TCFutureVector<bool> Results;
+				for (umint iClient = 0; iClient < 32; ++iClient)
+					fg_InfoOnBlockingActor(Connection) > Results;
+
+				umint nInfos = 0;
+				for (bool bInfo : co_await fg_AllDone(Results))
+				{
+					if (bInfo)
+						++nInfos;
+				}
+				DMibExpect(nInfos, ==, 32u);
 			}
 
 			{
