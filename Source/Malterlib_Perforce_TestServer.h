@@ -45,6 +45,7 @@ namespace NMib::NPerforce
 
 		NConcurrency::TCFuture<void> fp_Start(NStr::CStr _Root, NStr::CStr _User, bool _bUnicode, bool _bCaseInsensitive);
 		NConcurrency::TCFuture<bool> fp_LaunchServer(NStr::CStr _Port);
+		NConcurrency::TCFuture<bool> fp_LaunchServerOnFreePort(uint32 _Hash);
 		NConcurrency::TCFuture<void> fp_StopServer();
 
 		NStr::CStr mp_FixtureRoot;

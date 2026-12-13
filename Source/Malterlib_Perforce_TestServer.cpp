@@ -161,16 +161,7 @@ namespace NMib::NPerforce
 			;
 		}
 
-		// Stay below the default ephemeral ranges so an outgoing connection cannot take the port while p4d is stopped
-		// for a restart.
-		bool bStarted = false;
-		for (umint iAttempt = 0; iAttempt < 20 && !bStarted; ++iAttempt)
-		{
-			mp_Port = "127.0.0.1:{}"_f << (20000 + ((Hash + uint32(iAttempt) * 733) % 12768));
-			bStarted = co_await fp_LaunchServer(mp_Port);
-		}
-
-		if (!bStarted)
+		if (!co_await fp_LaunchServerOnFreePort(Hash))
 			co_return DMibErrorInstance("Failed to start a p4d test server");
 
 		// A new database is secure by default (security level 4, no user auto-creation). The fixtures rely on an open server, so
@@ -190,7 +181,8 @@ namespace NMib::NPerforce
 			;
 		}
 
-		if (!co_await fp_LaunchServer(mp_Port))
+		// Nothing has the port yet, so the restart can move to another port when another server took it while p4d was stopped
+		if (!co_await fp_LaunchServerOnFreePort(Hash))
 			co_return DMibErrorInstance("Failed to restart the p4d test server after configuration");
 
 		co_return {};
@@ -199,6 +191,25 @@ namespace NMib::NPerforce
 	TCFuture<CStr> CPerforceTestServer::f_GetPort()
 	{
 		co_return mp_Port;
+	}
+
+	// Tries the ports _Hash selects, the same ones in the same order for the same _Hash, and keeps the first that p4d serves
+	// in mp_Port.
+	TCFuture<bool> CPerforceTestServer::fp_LaunchServerOnFreePort(uint32 _Hash)
+	{
+		// Stay below the default ephemeral ranges so an outgoing connection cannot take the port while p4d is stopped
+		// for a restart.
+		for (umint iAttempt = 0; iAttempt < 20; ++iAttempt)
+		{
+			CStr Port = "127.0.0.1:{}"_f << (20000 + ((_Hash + uint32(iAttempt) * 733) % 12768));
+			if (co_await fp_LaunchServer(Port))
+			{
+				mp_Port = Port;
+				co_return true;
+			}
+		}
+
+		co_return false;
 	}
 
 	// False when the server exits or doesn't answer in time, which is what a busy port looks like.
