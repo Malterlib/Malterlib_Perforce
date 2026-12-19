@@ -1296,9 +1296,9 @@ namespace NMib::NPerforce
 
 		// `login -p` prompts for the password even with a valid ticket; answering from _Password, which is empty when none
 		// was given, keeps the prompt from reading standard input
-		mp_pClient->m_fOnPrompt = [&_Password](CStr const &_Message, Error *_pError) -> CStr
+		mp_pClient->m_fOnPrompt = [Password = _Password](CStr const &_Message, Error *_pError) -> CStr
 			{
-				return _Password;
+				return Password;
 			}
 		;
 		fp_Run("login", Arguments);
@@ -1491,12 +1491,12 @@ namespace NMib::NPerforce
 		// The new password goes through the prompts because servers at security level 2 or higher reject `passwd -P`.
 		// Changing the connection's own password when one is set also prompts for the old one; an empty answer makes the
 		// command fail instead of reading standard input
-		mp_pClient->m_fOnPrompt = [&_Password, &_OldPassword](CStr const &_Message, Error *_pError) -> CStr
+		mp_pClient->m_fOnPrompt = [Password = _Password, OldPassword = _OldPassword](CStr const &_Message, Error *_pError) -> CStr
 			{
 				if (_Message.f_Find("old") >= 0)
-					return _OldPassword;
+					return OldPassword;
 
-				return _Password;
+				return Password;
 			}
 		;
 		fp_Run("passwd", Arguments);
@@ -1809,7 +1809,7 @@ namespace NMib::NPerforce
 		int64 SyncedFileSize = 0;
 		if (_fProgress)
 		{
-			mp_pClient->m_fOnInfo = [&](CStr const &_Info)
+			mp_pClient->m_fOnInfo = [&, fProgress = _fProgress](CStr const &_Info)
 				{
 					CStr Command;
 					CStr Data;
@@ -1828,7 +1828,7 @@ namespace NMib::NPerforce
 
 					if (bDoProgress)
 					{
-						if (!_fProgress(TotalFileSize, SyncedFileSize))
+						if (!fProgress(TotalFileSize, SyncedFileSize))
 							mp_pClient->m_bAbortOperation = true;
 					}
 					//DTrace("{}\r\n", _Info);
