@@ -959,10 +959,10 @@ namespace NMib::NPerforce
 		for (auto iArg = _Arguments.f_GetIterator(); iArg; ++iArg)
 			Arguments.f_Insert(f_EncodeStr(*iArg));
 		{
-			TCVector<ch8 *> CommandPtrs;
+			TCVector<ch8 const *> CommandPtrs;
 			for (auto iCommand = Arguments.f_GetIterator(); iCommand; ++iCommand)
-				CommandPtrs.f_Insert((ch8 *)iCommand->f_GetStr());
-			mp_pAPI->SetArgv(CommandPtrs.f_GetLen(), CommandPtrs.f_GetArray());
+				CommandPtrs.f_Insert(iCommand->f_GetStr());
+			mp_pAPI->SetArgv(CommandPtrs.f_GetLen(), (char * const *)CommandPtrs.f_GetArray());
 		}
 
 #if 0
