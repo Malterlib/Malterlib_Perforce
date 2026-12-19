@@ -707,7 +707,7 @@ namespace NMib::NPerforce
 				uint32 _ChangeList
 				, NStr::CStr const &_Operation
 				, bool _bForce
-				, NFunction::TCFunction<bool (NStr::CStr &o_NewDesc, NStr::CStr const &_Key, NStr::CStr const &_Data)> &&_fMutator
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<bool (NStr::CStr &o_NewDesc, NStr::CStr const &_Key, NStr::CStr const &_Data)> &&_fMutator
 			)
 			-> bool
 		;

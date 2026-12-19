@@ -464,7 +464,7 @@ namespace NMib::NPerforce
 		// The charsets p4 selects with the settings (fg_PerforceCharsets), untranslated where p4 would stop.
 		CPerforceCharsets fg_SettingsCharsets(CPerforceIgnore::CSettings const &_Settings)
 		{
-			auto fValue = [](CStr const &_Value) -> ch8 const *
+			auto fValue = [](DMibReturnsPart() CStr const &_Value) -> ch8 const *
 				{
 					return _Value ? _Value.f_GetStr() : nullptr;
 				}
