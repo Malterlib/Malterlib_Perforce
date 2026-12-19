@@ -43,12 +43,13 @@ namespace
 	using namespace NMib::NFile;
 	using namespace NMib::NPerforce;
 
-	TCVector<CAnsiStr> *g_pOpenedRuleFiles = nullptr; // The rule files p4's matcher opens while the reference runs
+	TCVector<CAnsiStr> g_OpenedRuleFiles; // The rule files p4's matcher opens while the reference runs
+	bool g_bRecordRuleFiles = false;
 
 	int fg_RecordRuleFile(char const *_pPath)
 	{
-		if (g_pOpenedRuleFiles)
-			g_pOpenedRuleFiles->f_Insert(CAnsiStr(_pPath));
+		if (g_bRecordRuleFiles)
+			g_OpenedRuleFiles.f_Insert(CAnsiStr(_pPath));
 		return 1;
 	}
 
@@ -196,7 +197,7 @@ namespace
 		GlobalCharSet::Set(0);
 		auto Cleanup = g_OnScopeExit / []
 			{
-				g_pOpenedRuleFiles = nullptr;
+				g_bRecordRuleFiles = false;
 				GlobalCharSet::UseAlt(false);
 			}
 		;
@@ -261,8 +262,8 @@ namespace
 		pDirectory->Set(StrRef(Workspace.f_GetStr()));
 		StrArray *pNames = pDirectory->ScanDir(&P4Error);
 		delete pDirectory;
-		TCVector<CAnsiStr> Opened;
-		g_pOpenedRuleFiles = &Opened;
+		g_OpenedRuleFiles.f_Clear();
+		g_bRecordRuleFiles = true;
 		Client.GetIgnore()->SetFileFilter(fg_RecordRuleFile);
 		for (int iName = 0; pNames && iName < pNames->Count(); ++iName)
 		{
@@ -280,7 +281,8 @@ namespace
 			else if (bIgnored)
 				Result.m_ReadTags.f_Insert(CStr(Name.f_GetStr() + 6, Name.f_GetLen() - 10));
 		}
-		g_pOpenedRuleFiles = nullptr;
+		g_bRecordRuleFiles = false;
+		TCVector<CAnsiStr> Opened = fg_Move(g_OpenedRuleFiles);
 		delete pNames;
 		Result.m_ReadTags.f_Sort();
 
