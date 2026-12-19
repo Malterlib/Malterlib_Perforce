@@ -461,15 +461,23 @@ namespace NMib::NPerforce
 			return fg_ConfigFileGivesSettings(ConfigFile, Type, _ConfigRoot) ? ConfigFile : CStr();
 		}
 
+		// The setting's text, or null where it is unset.
+		ch8 const *fg_SettingOrNull(DMibReturnsPart() CStr const &_Value)
+		{
+			return _Value ? _Value.f_GetStr() : nullptr;
+		}
+
 		// The charsets p4 selects with the settings (fg_PerforceCharsets), untranslated where p4 would stop.
 		CPerforceCharsets fg_SettingsCharsets(CPerforceIgnore::CSettings const &_Settings)
 		{
-			auto fValue = [](DMibReturnsPart() CStr const &_Value) -> ch8 const *
-				{
-					return _Value ? _Value.f_GetStr() : nullptr;
-				}
+			CPerforceCharsets Charsets = fg_PerforceCharsets
+				(
+					fg_SettingOrNull(_Settings.m_Charset)
+					, fg_SettingOrNull(_Settings.m_CommandCharset)
+					, fg_SettingOrNull(_Settings.m_LearnedCharset)
+					, nullptr
+				)
 			;
-			CPerforceCharsets Charsets = fg_PerforceCharsets(fValue(_Settings.m_Charset), fValue(_Settings.m_CommandCharset), fValue(_Settings.m_LearnedCharset), nullptr);
 			if (Charsets.m_Error)
 				return {};
 			return Charsets;
