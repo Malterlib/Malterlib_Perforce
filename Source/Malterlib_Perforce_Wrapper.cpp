@@ -3585,33 +3585,6 @@ namespace NMib::NPerforce
 			CStr m_Type;
 		};
 
-		TCVector<CChange> Changes;
-		CChange *pLastChange = nullptr;
-		mp_pClient->m_fOnInfo = [&](CStr const &_Info)
-			{
-				CStr Command;
-				CStr Data;
-				(CStr::CParse("{} {}") >> Command >> Data).f_Parse(_Info);
-
-				if (Command == "status")
-				{
-					pLastChange = &Changes.f_Insert();
-					pLastChange->m_Status = Data;
-				}
-				if (pLastChange)
-				{
-					if (Command == "depotFile")
-						pLastChange->m_From = Data;
-					else if (Command == "depotFile2")
-						pLastChange->m_To = Data;
-					else if (Command == "type")
-						pLastChange->m_FromType = Data;
-					else if (Command == "type2")
-						pLastChange->m_ToType = Data;
-				}
-			}
-		;
-
 		fp_Run("diff2", Arguments);
 
 		if (mp_pClient->m_bError)
@@ -3619,6 +3592,33 @@ namespace NMib::NPerforce
 			fOnError();
 			return false;
 		}
+
+		TCVector<CChange> Changes;
+		CChange *pLastChange = nullptr;
+		for (auto const &Info : mp_pClient->m_Infos)
+		{
+			CStr Command;
+			CStr Data;
+			(CStr::CParse("{} {}") >> Command >> Data).f_Parse(Info);
+
+			if (Command == "status")
+			{
+				pLastChange = &Changes.f_Insert();
+				pLastChange->m_Status = Data;
+			}
+			if (pLastChange)
+			{
+				if (Command == "depotFile")
+					pLastChange->m_From = Data;
+				else if (Command == "depotFile2")
+					pLastChange->m_To = Data;
+				else if (Command == "type")
+					pLastChange->m_FromType = Data;
+				else if (Command == "type2")
+					pLastChange->m_ToType = Data;
+			}
+		}
+
 		CTime Now = CTime::fs_NowUTC();
 		CTimeConvert::CDateTime DateTime;
 		CTimeConvert(Now).f_ExtractDateTime(DateTime);
