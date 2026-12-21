@@ -4784,7 +4784,7 @@ namespace NMib::NPerforce
 			CStr const &_SearchPattern
 			, CStr const &_Stream
 			, CStr const &_User
-			, TCFunction<void (CStr const &_Client, CStr const &_Key, CStr const &_Value)> const &_fProcessor
+			, DMibRunsGivenFunctionInPlace TCFunction<void (CStr const &_Client, CStr const &_Key, CStr const &_Value)> const &_fProcessor
 		)
 		-> bool
 	{
@@ -4861,7 +4861,7 @@ namespace NMib::NPerforce
 		return true;
 	}
 
-	bool CPerforceClient::f_GetClient(CStr const &_ClientName, TCFunction<void (CStr const &_Key, CStr const &_Value)> const &_fProcessor)
+	bool CPerforceClient::f_GetClient(CStr const &_ClientName, DMibRunsGivenFunctionInPlace TCFunction<void (CStr const &_Key, CStr const &_Value)> const &_fProcessor)
 	{
 		TCVector<CStr> Clients;
 		if (!f_GetClients(_ClientName, Clients) || Clients.f_IsEmpty())
@@ -7252,7 +7252,7 @@ namespace NMib::NPerforce
 			CStr const &_SearchPattern
 			, CStr const &_Stream
 			, CStr const &_User
-			, TCFunction<void (CStr const &_Client, CStr const &_Key, CStr const &_Value)> const &_fProcessor
+			, DMibRunsGivenFunctionInPlace TCFunction<void (CStr const &_Client, CStr const &_Key, CStr const &_Value)> const &_fProcessor
 		)
 	{
 		fp_Throw(mp_Client.f_GetClients(_SearchPattern, _Stream, _User, _fProcessor));
@@ -7277,7 +7277,7 @@ namespace NMib::NPerforce
 		fp_Throw(mp_Client.f_UnshelveWithBranch(_SourceChangelist, _BranchMapping, _DestinationChangeList));
 	}
 
-	void CPerforceClientThrow::f_GetClient(CStr const &_ClientName, TCFunction<void (CStr const &_Key, CStr const &_Value)> const &_fProcessor)
+	void CPerforceClientThrow::f_GetClient(CStr const &_ClientName, DMibRunsGivenFunctionInPlace TCFunction<void (CStr const &_Key, CStr const &_Value)> const &_fProcessor)
 	{
 		fp_Throw(mp_Client.f_GetClient(_ClientName, _fProcessor));
 	}

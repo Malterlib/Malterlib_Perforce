@@ -440,13 +440,13 @@ namespace NMib::NPerforce
 				NStr::CStr const &_SearchPattern
 				, NStr::CStr const &_Stream
 				, NStr::CStr const &_User
-				, NFunction::TCFunction<void (NStr::CStr const &_Client, NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<void (NStr::CStr const &_Client, NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor
 			)
 			-> bool
 		;
 
 		bool f_GetClient(NStr::CStr const &_ClientName, NStr::CStr &_Contents);
-		bool f_GetClient(NStr::CStr const &_ClientName, NFunction::TCFunction<void (NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor);
+		bool f_GetClient(NStr::CStr const &_ClientName, DMibRunsGivenFunctionInPlace NFunction::TCFunction<void (NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor);
 		bool f_GetClient(NStr::CStr const &_Client, CPerforceClient::CClient &o_Client);
 
 		bool f_ShelveChangelist(uint32 _Changelist, bool _bReplaceFiles, bool _bForce, NContainer::TCVector<NStr::CStr> const &_Files);
@@ -858,12 +858,12 @@ namespace NMib::NPerforce
 				NStr::CStr const &_SearchPattern
 				, NStr::CStr const &_Stream
 				, NStr::CStr const &_User
-				, NFunction::TCFunction<void (NStr::CStr const &_Client, NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<void (NStr::CStr const &_Client, NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor
 			)
 		;
 
 		NStr::CStr f_GetClient(NStr::CStr const &_ClientName);
-		void f_GetClient(NStr::CStr const &_ClientName, NFunction::TCFunction<void (NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor);
+		void f_GetClient(NStr::CStr const &_ClientName, DMibRunsGivenFunctionInPlace NFunction::TCFunction<void (NStr::CStr const &_Key, NStr::CStr const &_Value)> const &_fProcessor);
 		CPerforceClient::CClient f_GetClientScruct(NStr::CStr const &_Client);
 
 		void f_ShelveChangelist(uint32 _Changelist, bool _bReplaceFiles, bool _bForce, NContainer::TCVector<NStr::CStr> const &_Files);
