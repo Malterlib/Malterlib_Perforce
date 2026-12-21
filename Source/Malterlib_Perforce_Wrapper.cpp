@@ -1175,6 +1175,11 @@ namespace NMib::NPerforce
 				char const *Commands[] = {nullptr};
 				mp_pAPI->SetArgv(0, (char * const *)Commands);
 				bTriedTrust = true;
+				auto ClearOnPrompt = g_OnScopeExit / [&]
+					{
+						mp_pClient->m_fOnPrompt.f_Clear();
+					}
+				;
 				mp_pClient->m_fOnPrompt = [&](CStr const &_Message, Error *_pError) inline_never -> CStr
 					{
 						if (!_pError || _pError->GetGeneric() != EV_COMM)
@@ -1198,7 +1203,6 @@ namespace NMib::NPerforce
 				;
 				fp_Run("trust");
 				mp_pClient->m_fOnText.f_Clear();
-				mp_pClient->m_fOnPrompt.f_Clear();
 
 				if (mp_pClient->m_bError)
 				{
@@ -1296,13 +1300,17 @@ namespace NMib::NPerforce
 
 		// `login -p` prompts for the password even with a valid ticket; answering from _Password, which is empty when none
 		// was given, keeps the prompt from reading standard input
+		auto ClearOnPrompt = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnPrompt.f_Clear();
+			}
+		;
 		mp_pClient->m_fOnPrompt = [Password = _Password](CStr const &_Message, Error *_pError) -> CStr
 			{
 				return Password;
 			}
 		;
 		fp_Run("login", Arguments);
-		mp_pClient->m_fOnPrompt.f_Clear();
 		if (mp_pClient->m_bError)
 		{
 			fOnError();
@@ -1491,6 +1499,11 @@ namespace NMib::NPerforce
 		// The new password goes through the prompts because servers at security level 2 or higher reject `passwd -P`.
 		// Changing the connection's own password when one is set also prompts for the old one; an empty answer makes the
 		// command fail instead of reading standard input
+		auto ClearOnPrompt = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnPrompt.f_Clear();
+			}
+		;
 		mp_pClient->m_fOnPrompt = [Password = _Password, OldPassword = _OldPassword](CStr const &_Message, Error *_pError) -> CStr
 			{
 				if (_Message.f_Find("old") >= 0)
@@ -1500,7 +1513,6 @@ namespace NMib::NPerforce
 			}
 		;
 		fp_Run("passwd", Arguments);
-		mp_pClient->m_fOnPrompt.f_Clear();
 
 		if (mp_pClient->m_bError)
 		{
@@ -1807,9 +1819,14 @@ namespace NMib::NPerforce
 
 		int64 TotalFileSize = 0;
 		int64 SyncedFileSize = 0;
+		auto ClearOnInfo = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnInfo.f_Clear();
+			}
+		;
 		if (_fProgress)
 		{
-			mp_pClient->m_fOnInfo = [&, fProgress = _fProgress](CStr const &_Info)
+			mp_pClient->m_fOnInfo = [&](CStr const &_Info)
 				{
 					CStr Command;
 					CStr Data;
@@ -1828,7 +1845,7 @@ namespace NMib::NPerforce
 
 					if (bDoProgress)
 					{
-						if (!fProgress(TotalFileSize, SyncedFileSize))
+						if (!_fProgress(TotalFileSize, SyncedFileSize))
 							mp_pClient->m_bAbortOperation = true;
 					}
 					//DTrace("{}\r\n", _Info);
@@ -3476,6 +3493,12 @@ namespace NMib::NPerforce
 		Arguments.f_Insert("-b");
 		Arguments.f_Insert(_Branch);
 
+		auto ClearOutput = g_OnScopeExit / [&]
+			{
+				mp_pClient->m_fOnText.f_Clear();
+				mp_pClient->m_fOnInfo.f_Clear();
+			}
+		;
 		mp_pClient->m_fOnText = [&](CStr const &_Info)
 			{
 				o_Patch += _Info;
