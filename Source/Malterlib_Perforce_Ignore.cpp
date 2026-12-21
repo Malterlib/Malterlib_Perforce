@@ -433,7 +433,7 @@ namespace NMib::NPerforce
 		// Visit encoded .p4config candidates from the working directory upward, nearest first. Stop when the callback
 		// returns false or at the config, filesystem or UNC share root.
 		template <typename tf_FOnConfigFile>
-		void fg_ForEachConfigFile(CStr const &_Directory, CStr const &_ConfigRoot, EPerforceEncoding _Encoding, tf_FOnConfigFile &&_fOnConfigFile)
+		void fg_ForEachConfigFile(CStr const &_Directory, CStr const &_ConfigRoot, EPerforceEncoding _Encoding, DMibRunsGivenFunctionInPlace tf_FOnConfigFile &&_fOnConfigFile)
 		{
 			for (CStr Directory = _Directory; Directory && fg_IsInConfigRoot(Directory, _ConfigRoot);)
 			{
