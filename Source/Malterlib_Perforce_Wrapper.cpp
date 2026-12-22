@@ -114,12 +114,7 @@ namespace NMib::NPerforce
 	auto CPerforceClient::CP4Client::fs_RunOrdered(CPerforceClient &_Client, char const *_pFunc, TCVector<CStr> const &_Arguments) -> TCVector<COrderedEntry>
 	{
 		TCVector<COrderedEntry> Entries;
-		_Client.mp_pClient->m_pOrderedEntries = &Entries;
-		auto StopOrdered = g_OnScopeExit / [&]
-			{
-				_Client.mp_pClient->m_pOrderedEntries = nullptr;
-			}
-		;
+		TCScopedValue CollectOrdered(_Client.mp_pClient->m_pOrderedEntries, &Entries);
 		_Client.fp_Run(_pFunc, _Arguments);
 
 		return Entries;
@@ -1819,14 +1814,10 @@ namespace NMib::NPerforce
 
 		int64 TotalFileSize = 0;
 		int64 SyncedFileSize = 0;
-		auto ClearOnInfo = g_OnScopeExit / [&]
-			{
-				mp_pClient->m_fOnInfo.f_Clear();
-			}
-		;
+		TCFunction<void (CStr const &_Info)> fOnInfo;
 		if (_fProgress)
 		{
-			mp_pClient->m_fOnInfo = [&](CStr const &_Info)
+			fOnInfo = [&](CStr const &_Info)
 				{
 					CStr Command;
 					CStr Data;
@@ -1853,6 +1844,7 @@ namespace NMib::NPerforce
 			;
 		}
 
+		TCScopedValue SetOnInfo(mp_pClient->m_fOnInfo, fg_Move(fOnInfo));
 		fp_Run("sync", Commands);
 		if (mp_pClient->m_bError)
 		{
@@ -3493,45 +3485,47 @@ namespace NMib::NPerforce
 		Arguments.f_Insert("-b");
 		Arguments.f_Insert(_Branch);
 
-		auto ClearOutput = g_OnScopeExit / [&]
-			{
-				mp_pClient->m_fOnText.f_Clear();
-				mp_pClient->m_fOnInfo.f_Clear();
-			}
-		;
-		mp_pClient->m_fOnText = [&](CStr const &_Info)
-			{
-				o_Patch += _Info;
-			}
+		TCScopedValue SetOnText
+			(
+				mp_pClient->m_fOnText
+				, [&](CStr const &_Info)
+				{
+					o_Patch += _Info;
+				}
+			)
 		;
 
-		mp_pClient->m_fOnInfo = [&](CStr const &_Info)
-			{
-				//DConOut("Info: {}", _Info);
-				CStr To = _Info;
-				CStr From = fg_GetStrLineSep(To);
+		TCScopedValue SetOnInfo
+			(
+				mp_pClient->m_fOnInfo
+				, [&](CStr const &_Info)
+				{
+					//DConOut("Info: {}", _Info);
+					CStr To = _Info;
+					CStr From = fg_GetStrLineSep(To);
 
-				auto iFind = From.f_FindCharReverse('\t');
-				if (iFind >= 0)
-					From = From.f_Left(iFind);
-				iFind = To.f_FindCharReverse('\t');
-				if (iFind >= 0)
-					To = To.f_Left(iFind);
+					auto iFind = From.f_FindCharReverse('\t');
+					if (iFind >= 0)
+						From = From.f_Left(iFind);
+					iFind = To.f_FindCharReverse('\t');
+					if (iFind >= 0)
+						To = To.f_Left(iFind);
 
-				CStr ToStripped;
+					CStr ToStripped;
 
-				if (To.f_StartsWith("+++ "))
-					ToStripped = To.f_Extract(4);
-				else
-					ToStripped = To;
+					if (To.f_StartsWith("+++ "))
+						ToStripped = To.f_Extract(4);
+					else
+						ToStripped = To;
 
-				o_Patch += CStr::CFormat("Index: {}\n") << ToStripped;
-				o_Patch += "===================================================================\n";
-				o_Patch += From;
-				o_Patch += "\n";
-				o_Patch += To;
-				o_Patch += "\n";
-			}
+					o_Patch += CStr::CFormat("Index: {}\n") << ToStripped;
+					o_Patch += "===================================================================\n";
+					o_Patch += From;
+					o_Patch += "\n";
+					o_Patch += To;
+					o_Patch += "\n";
+				}
+			)
 		;
 
 		fp_Run("diff2", Arguments);
@@ -5737,13 +5731,8 @@ namespace NMib::NPerforce
 		DCheckApi(CStr::CFormat("GetFileContents({})") << _Path);
 
 		CByteVector Contents;
-		mp_pClient->m_pOutputBytes = &Contents;
 		{
-			auto StopCapture = g_OnScopeExit / [&]
-				{
-					mp_pClient->m_pOutputBytes = nullptr;
-				}
-			;
+			TCScopedValue Capture(mp_pClient->m_pOutputBytes, &Contents);
 
 			if (_bExpandKeywords)
 				fp_Run("print", {"-q", _Path});
@@ -5783,16 +5772,14 @@ namespace NMib::NPerforce
 		mp_pClient->m_DiffClientFile.f_Clear();
 		mp_pClient->m_DiffDepotFile.f_Clear();
 		mp_pClient->m_DiffRevision = 0;
-		mp_pClient->m_fOnDiff = [&](CFileDiff &&_Diff)
-			{
-				o_Diffs.f_Insert(fg_Move(_Diff));
-			}
-		;
-
-		auto StopDiffs = g_OnScopeExit / [&]
-			{
-				mp_pClient->m_fOnDiff.f_Clear();
-			}
+		TCScopedValue SetOnDiff
+			(
+				mp_pClient->m_fOnDiff
+				, [&](CFileDiff &&_Diff)
+				{
+					o_Diffs.f_Insert(fg_Move(_Diff));
+				}
+			)
 		;
 
 		TCVector<CStr> Arguments = {"-du0"};
@@ -5834,66 +5821,64 @@ namespace NMib::NPerforce
 		DCheckApi(CStr::CFormat("DiffRevisions({}, {})") << _File1 << _File2);
 
 		o_Diff = {};
-		mp_pClient->m_fOnInfo = [&](CStr const &_Info)
-			{
-				if (!_Info.f_StartsWith("==== "))
-					return;
-
-				CStr Header = _Info.f_RemovePrefix("==== ");
-				aint iEnd = Header.f_FindReverse(" ====");
-				if (iEnd < 0)
-					return;
-
-				o_Diff.m_Status = Header.f_Extract(iEnd + 5).f_Trim();
-				CStr Files = Header.f_Left(iEnd);
-
-				auto fSplit = [](CStr const &_Side, CStr &o_File, CStr &o_Type)
-					{
-						o_File = _Side;
-						o_Type.f_Clear();
-						if (!_Side.f_EndsWith(")"))
-							return;
-
-						aint iType = _Side.f_FindReverse(" (");
-						if (iType < 0)
-							return;
-
-						o_File = _Side.f_Left(iType);
-						o_Type = _Side.f_Extract(iType + 2).f_RemoveSuffix(")");
-					}
-				;
-
-				// Depot paths escape '#' as %23. Find the first revision and type before looking for the " - "
-				// separator, which can also appear in a path.
-				aint iSeparator = -1;
-				if (Files.f_StartsWith("<none> - "))
-					iSeparator = 6;
-				else if (aint iRevision = Files.f_FindChar('#'); iRevision >= 0)
+		TCScopedValue SetOnInfo
+			(
+				mp_pClient->m_fOnInfo
+				, [&](CStr const &_Info)
 				{
-					CStr Behind = Files.f_Extract(iRevision);
-					aint iType = Behind.f_Find(" (");
-					aint iTypeEnd = iType >= 0 ? Behind.f_Extract(iType).f_FindChar(')') : -1;
-					if (iTypeEnd >= 0 && Behind.f_Extract(iType + iTypeEnd + 1).f_StartsWith(" - "))
-						iSeparator = iRevision + iType + iTypeEnd + 1;
+					if (!_Info.f_StartsWith("==== "))
+						return;
+
+					CStr Header = _Info.f_RemovePrefix("==== ");
+					aint iEnd = Header.f_FindReverse(" ====");
+					if (iEnd < 0)
+						return;
+
+					o_Diff.m_Status = Header.f_Extract(iEnd + 5).f_Trim();
+					CStr Files = Header.f_Left(iEnd);
+
+					auto fSplit = [](CStr const &_Side, CStr &o_File, CStr &o_Type)
+						{
+							o_File = _Side;
+							o_Type.f_Clear();
+							if (!_Side.f_EndsWith(")"))
+								return;
+
+							aint iType = _Side.f_FindReverse(" (");
+							if (iType < 0)
+								return;
+
+							o_File = _Side.f_Left(iType);
+							o_Type = _Side.f_Extract(iType + 2).f_RemoveSuffix(")");
+						}
+					;
+
+					// Depot paths escape '#' as %23. Find the first revision and type before looking for the " - "
+					// separator, which can also appear in a path.
+					aint iSeparator = -1;
+					if (Files.f_StartsWith("<none> - "))
+						iSeparator = 6;
+					else if (aint iRevision = Files.f_FindChar('#'); iRevision >= 0)
+					{
+						CStr Behind = Files.f_Extract(iRevision);
+						aint iType = Behind.f_Find(" (");
+						aint iTypeEnd = iType >= 0 ? Behind.f_Extract(iType).f_FindChar(')') : -1;
+						if (iTypeEnd >= 0 && Behind.f_Extract(iType + iTypeEnd + 1).f_StartsWith(" - "))
+							iSeparator = iRevision + iType + iTypeEnd + 1;
+					}
+
+					if (iSeparator < 0)
+						return;
+
+					CStr File1;
+					fSplit(Files.f_Left(iSeparator), File1, o_Diff.m_Type1);
+					fSplit(Files.f_Extract(iSeparator + 3), o_Diff.m_File, o_Diff.m_Type2);
 				}
-
-				if (iSeparator < 0)
-					return;
-
-				CStr File1;
-				fSplit(Files.f_Left(iSeparator), File1, o_Diff.m_Type1);
-				fSplit(Files.f_Extract(iSeparator + 3), o_Diff.m_File, o_Diff.m_Type2);
-			}
+			)
 		;
 
 		CByteVector Diff;
-		mp_pClient->m_pOutputBytes = &Diff;
-		auto StopOutput = g_OnScopeExit / [&]
-			{
-				mp_pClient->m_fOnInfo.f_Clear();
-				mp_pClient->m_pOutputBytes = nullptr;
-			}
-		;
+		TCScopedValue Capture(mp_pClient->m_pOutputBytes, &Diff);
 
 		if (_bAnyTypes)
 			fp_Run("diff2", {"-t", "-du0", _File1, _File2});
