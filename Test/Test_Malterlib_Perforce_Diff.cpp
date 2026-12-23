@@ -518,6 +518,123 @@ namespace
 
 			co_return {};
 		};
+
+		DMibTestSuite("BranchPatch") -> TCFuture<void>
+		{
+			if (CPerforceTestServer::fs_FindServerExecutable().f_IsEmpty())
+			{
+				DMibConOut("{}\n", "Skipping the Perforce test of a branch's patch: p4d was not found in PATH");
+				co_return {};
+			}
+
+			CStr Root = NFile::CFile::fs_GetProgramDirectory() / "TestPerforceBranchPatch";
+			if (NFile::CFile::fs_FileExists(Root, NFile::EFileAttrib_Directory))
+				NFile::CFile::fs_DeleteDirectoryRecursive(Root, true);
+			NFile::CFile::fs_CreateDirectory(Root);
+			NTest::fg_TestAddCleanupPath(Root);
+
+			TCActor<CPerforceTestServer> Server = fg_Construct<CPerforceTestServer>();
+			co_await Server(&CPerforceTestServer::f_Start, Root / "Server", CStr("tester"));
+			auto ServerCleanup = co_await fg_AsyncDestroy(Server);
+			co_await Server(&CPerforceTestServer::f_CreateStreamDepot, CStr("Streams"));
+			co_await Server(&CPerforceTestServer::f_CreateMainlineStream, CStr("//Streams/Main"));
+			co_await Server
+				(
+					&CPerforceTestServer::f_SubmitFiles
+					, CStr("//Streams/Main")
+					, TCVector<CPerforceTestServer::CFile>
+					{
+						{"From/Changed.txt", "a\nb\n"}
+						, {"From/OnlyFrom.txt", "gone\n"}
+						, {"To/Changed.txt", "a\nc\n"}
+						, {"To/OnlyTo.txt", "new\n"}
+					}
+					, CStr("Add the files")
+				)
+			;
+
+			CStr WorkRoot = Root / "Work";
+			co_await Server(&CPerforceTestServer::f_CreateClient, CStr("TestWork"), CStr("//Streams/Main"), WorkRoot);
+			auto Connection = co_await Server(&CPerforceTestServer::f_GetConnectionInfo, CStr("TestWork"));
+
+			struct CProgress
+			{
+				int64 m_nTotalBytes = 0;
+				int64 m_nSyncedBytes = 0;
+			};
+
+			struct CResult
+			{
+				CStr m_Patch;
+				CProgress m_Progress;
+				bool m_bFilesSynced = false;
+			};
+
+			auto Result = co_await
+				(
+					g_Dispatch(fg_BlockingActor()) / [Connection, WorkRoot]() -> CResult
+					{
+						CResult Result;
+						CPerforceClientThrow Client(Connection);
+						Client.f_Login(CStr());
+
+						TCSharedPointer<CProgress> pProgress = fg_Construct();
+						Client.f_Sync
+							(
+								CPerforceClient::fs_EscapeFileName(WorkRoot) / "..."
+								, [pProgress](int64 _nTotalBytes, int64 _nSyncedBytes)
+								{
+									pProgress->m_nTotalBytes = _nTotalBytes;
+									pProgress->m_nSyncedBytes = _nSyncedBytes;
+									return true;
+								}
+								, false
+							)
+						;
+						Result.m_Progress = *pProgress;
+						Result.m_bFilesSynced = NFile::CFile::fs_FileExists(WorkRoot / "To/OnlyTo.txt");
+
+						CPerforceClient::CBranchSpec Branch;
+						Branch.m_Owner = "tester";
+						Branch.m_View.f_Insert({"//Streams/Main/From/...", "//Streams/Main/To/..."});
+						Client.f_CreateBranch("TestBranch", Branch);
+						Result.m_Patch = Client.f_CreatePatch("TestBranch", false);
+
+						return Result;
+					}
+					% "Failed to create the branch's patch"
+				)
+			;
+
+			DMibExpectTrue(Result.m_bFilesSynced);
+			DMibExpect(Result.m_Progress.m_nTotalBytes, >, 0);
+			DMibExpect(Result.m_Progress.m_nSyncedBytes, ==, Result.m_Progress.m_nTotalBytes);
+			CStr ExpectedPatch =
+				"Index: //Streams/Main/To/Changed.txt\n"
+				"===================================================================\n"
+				"--- //Streams/Main/From/Changed.txt\n"
+				"+++ //Streams/Main/To/Changed.txt\n"
+				"@@ -1,2 +1,2 @@\n"
+				" a\n"
+				"-b\n"
+				"+c\n"
+				"Index: //Streams/Main/From/OnlyFrom.txt\n"
+				"===================================================================\n"
+				"--- //Streams/Main/From/OnlyFrom.txt\n"
+				"+++ /dev/null\n"
+				"@@ -1,1 +0,0 @@\n"
+				"-gone\n"
+				"Index: //Streams/Main/To/OnlyTo.txt\n"
+				"===================================================================\n"
+				"--- /dev/null\n"
+				"+++ //Streams/Main/To/OnlyTo.txt\n"
+				"@@ -0,0 +1,1 @@\n"
+				"+new\n"
+			;
+			DMibExpect(Result.m_Patch, ==, ExpectedPatch);
+
+			co_return {};
+		};
 	}
 }
 
