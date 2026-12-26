@@ -313,15 +313,15 @@ namespace NMib::NPerforce
 		CPerforceClient(CConnectionInfo const &_Info);
 		~CPerforceClient();
 
-		NStr::CStr const &f_GetHost() const;
-		NStr::CStr const &f_GetServer() const;
-		NStr::CStr const &f_GetUser() const;
-		NStr::CStr const &f_GetClient() const;
+		DMibReturnsPart() NStr::CStr const &f_GetHost() const;
+		DMibReturnsPart() NStr::CStr const &f_GetServer() const;
+		DMibReturnsPart() NStr::CStr const &f_GetUser() const;
+		DMibReturnsPart() NStr::CStr const &f_GetClient() const;
 		NStr::CStr f_GetActiveServer();
 		NStr::CStr f_GetActiveUser();
 		NStr::CStr f_GetActiveClient();
 		NStr::CStr f_GetActiveHost();
-		CConnectionInfo const &f_GetConnectionInfo() const;
+		DMibReturnsPart() CConnectionInfo const &f_GetConnectionInfo() const;
 
 		NStr::CStr f_GetLastError() const;
 		NStr::CStr f_GetLastFunction() const;
@@ -744,15 +744,15 @@ namespace NMib::NPerforce
 		void f_ThrowLastError() const;
 		CPerforceClient &f_NoThrow();
 
-		NStr::CStr const &f_GetHost() const;
-		NStr::CStr const &f_GetServer() const;
-		NStr::CStr const &f_GetUser() const;
-		NStr::CStr const &f_GetClient() const;
+		DMibReturnsPart() NStr::CStr const &f_GetHost() const;
+		DMibReturnsPart() NStr::CStr const &f_GetServer() const;
+		DMibReturnsPart() NStr::CStr const &f_GetUser() const;
+		DMibReturnsPart() NStr::CStr const &f_GetClient() const;
 		NStr::CStr f_GetActiveServer();
 		NStr::CStr f_GetActiveUser();
 		NStr::CStr f_GetActiveClient();
 		NStr::CStr f_GetActiveHost();
-		CPerforceClient::CConnectionInfo const &f_GetConnectionInfo() const;
+		DMibReturnsPart() CPerforceClient::CConnectionInfo const &f_GetConnectionInfo() const;
 
 		bool f_IsUTF8();
 		void f_Login(NStr::CStr const &_Password, NStr::CStr const &_WorkingDir = {});

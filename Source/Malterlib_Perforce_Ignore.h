@@ -152,7 +152,7 @@ namespace NMib::NPerforce
 		CPerforceRootFiles(CPerforceRootFiles const &_Other) = delete;
 		CPerforceRootFiles &operator = (CPerforceRootFiles const &_Other) = delete;
 
-		CPerforceIgnore::CSettings const &f_GetSettings() const;
+		DMibReturnsPart() CPerforceIgnore::CSettings const &f_GetSettings() const;
 		bool f_Contains(NStr::CStr const &_Path) const;
 		bool f_IsOfRoot(NStr::CStr const &_Path) const;
 		NContainer::TCVector<NStr::CStr> f_List() const;
