@@ -347,10 +347,11 @@ namespace NMib::NPerforce
 		bool f_CanOpenForEdit(NStr::CStr const &_File);
 		bool f_RemoveFromClient(NStr::CStr const &_File);
 		bool f_Sync(NStr::CStr const &_File, NContainer::TCVector<NStr::CStr> &_Synced, NContainer::TCVector<NStr::CStr> &_Removed, bool _bPretend = false);
-		auto f_Sync
+		DMibUnverified auto f_Sync
 			(
 				NStr::CStr const &_File
-				, NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)> const &_fProgress = NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)>()
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)> const &_fProgress
+				= NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)>()
 				, bool _bForce = false
 				, NContainer::TCVector<NStr::CStr> const &_MoreFiles = NContainer::TCVector<NStr::CStr>()
 			)
@@ -775,7 +776,8 @@ namespace NMib::NPerforce
 		void f_Sync
 			(
 				NStr::CStr const &_File
-				, NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)> const &_fProgress = NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)>()
+				, DMibRunsGivenFunctionInPlace NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)> const &_fProgress
+				= NFunction::TCFunction<bool (int64 _TotalBytes, int64 _SyncedBytes)>()
 				, bool _bForce = false
 				, NContainer::TCVector<NStr::CStr> const &_MoreFiles = NContainer::TCVector<NStr::CStr>()
 			)
