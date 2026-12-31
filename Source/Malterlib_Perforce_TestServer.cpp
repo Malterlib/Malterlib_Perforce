@@ -198,10 +198,11 @@ namespace NMib::NPerforce
 	TCFuture<bool> CPerforceTestServer::fp_LaunchServerOnFreePort(uint32 _Hash)
 	{
 		// Stay below the default ephemeral ranges so an outgoing connection cannot take the port while p4d is stopped
-		// for a restart.
+		// for a restart. Tests that can run at the same time have fixed ports: 20677 to 20681 in Network and from 31393 in
+		// Concurrency.
 		for (umint iAttempt = 0; iAttempt < 20; ++iAttempt)
 		{
-			CStr Port = "127.0.0.1:{}"_f << (20000 + ((_Hash + uint32(iAttempt) * 733) % 12768));
+			CStr Port = "127.0.0.1:{}"_f << (20700 + ((_Hash + uint32(iAttempt) * 733) % 10600));
 			if (co_await fp_LaunchServer(Port))
 			{
 				mp_Port = Port;
