@@ -2146,6 +2146,21 @@ namespace
 			DMibExpect(CPerforceClient::fs_EscapeFileName("/Root/A.cpp"), ==, "/Root/A.cpp");
 		};
 
+		DMibTestSuite("ReplaceMappingClient")
+		{
+			auto fReplace = [](CStr const &_Mapping)
+				{
+					return CPerforceClient::fs_ReplaceMappingClient(_Mapping, "Build", "New");
+				}
+			;
+
+			DMibExpect(fReplace("//Depot/Build/... //Build/..."), ==, "//Depot/Build/... //New/...");
+			DMibExpect(fReplace("-//Build/Build/... //Build/Build/..."), ==, "-//Build/Build/... //New/Build/...");
+			DMibExpect(fReplace("\"//Depot/Build/A b/...\" \"//Build/A b/...\""), ==, "\"//Depot/Build/A b/...\" \"//New/A b/...\"");
+			DMibExpect(fReplace("//Depot/Build/...\t//Build/..."), ==, "//Depot/Build/...\t//New/...");
+			DMibExpect(fReplace("//Depot/Build/... //Builder/..."), ==, "//Depot/Build/... //Builder/...");
+		};
+
 		DMibTestSuite("ChangedFiles") -> TCFuture<void>
 		{
 			if (CPerforceTestServer::fs_FindServerExecutable().f_IsEmpty())

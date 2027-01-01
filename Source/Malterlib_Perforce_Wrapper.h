@@ -647,6 +647,7 @@ namespace NMib::NPerforce
 		static NStr::CStr fs_FixLineStartingTabs(NStr::CStr const &_In);
 		static NStr::CStr fs_FixSpecialChars(NStr::CStr const &_In);
 		static NStr::CStr fs_EscapeFileName(NStr::CStr const &_FileName);
+		static NStr::CStr fs_ReplaceMappingClient(NStr::CStr const &_Mapping, NStr::CStr const &_Client, NStr::CStr const &_NewClient);
 		static NStr::CStr fs_UnescapeFileName(NStr::CStr const &_FileName);
 
 		static NStr::CStr fs_ActionToStr(EAction _Action);

@@ -5419,6 +5419,20 @@ namespace NMib::NPerforce
 		return true;
 	}
 
+	// Changes only the client side of a line of a view, such as `//Depot/Name/... //Name/...`. The depot path can have the name of the client too.
+	CStr CPerforceClient::fs_ReplaceMappingClient(CStr const &_Mapping, CStr const &_Client, CStr const &_NewClient)
+	{
+		for (ch8 const *pSeparator : {" ", "\t", " \"", "\t\""})
+		{
+			CStr ClientPath = "{}//{}/"_f << pSeparator << _Client;
+			aint iClientPath = _Mapping.f_FindReverse(ClientPath);
+			if (iClientPath >= 0)
+				return _Mapping.f_Left(umint(iClientPath)) + CStr("{}//{}/"_f << pSeparator << _NewClient) + _Mapping.f_Extract(umint(iClientPath) + ClientPath.f_GetLen());
+		}
+
+		return _Mapping;
+	}
+
 	bool CPerforceClient::f_CreateClient(CStr const &_ClientName, CStr const &_Root, CStr const &_AltRoot, CStr const &_Template)
 	{
 		CStr ClientData;
@@ -5499,7 +5513,7 @@ namespace NMib::NPerforce
 					}
 					ClientData += "\t";
 					if (Command == "View")
-						ClientData += Data.f_Replace(_Template, _ClientName);
+						ClientData += fs_ReplaceMappingClient(Data, _Template, _ClientName);
 					else
 						ClientData += Data;
 					ClientData += "\r\n";
